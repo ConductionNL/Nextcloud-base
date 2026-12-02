@@ -1,0 +1,33 @@
+---
+tenant:
+  name: bct-accept
+  environment: accept
+  wave: "1"
+  dbType: mariadb
+  secrets:
+    managed: true
+  apps:
+    enabled:
+      - opencatalogi
+      - integriq
+      - openregister
+    versions:
+      opencatalogi: "2.1.61-beta.20261201112535"
+      integriq: "0.4.22-beta.20261202093331"
+      openregister: "2.1.47-beta.1"
+  frontend:
+    branding:
+      organisationName: "Gemeente bct"
+      themeClassname: "bct-theme"
+      jumbotronImageUrl: "https://github.com/ConductionNL/woo-website-bct/blob/main/jumbotron.jpg?raw=true"
+
+image:
+  registry: ghcr.io
+  repository: conductionnl/nextcloud-images
+  # Soap-enabled image, matching the other soap tenants (vaals-accept,
+  # rijswijk-accept/-prod, ermelo-prod, harderwijk-prod, meerinzicht-prod,
+  # zeewolde-prod) — all seven are pinned to this exact same digest; no
+  # newer NC33 soap build exists yet (confirmed against the registry
+  # directly, not just the Dockerfile). Pinned by digest, not the floating
+  # `fpm-soap` tag — see tenant-rijswijk-accept.yaml for why.
+  tag: "32.0.15-fpm-soap@sha256:0f485cb54d0d00896bb6d2a6fa551caa4d64c178a2152935ba14f42d61f0c16a"
