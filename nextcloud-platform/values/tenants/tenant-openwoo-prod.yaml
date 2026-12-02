@@ -9,6 +9,12 @@ tenant:
       - opencatalogi
       - openconnector
       - openregister
+    # OpenCatalogi 1.0.9-woo-3: 1.0.9 met de SSRF-fix op POST /api/directory
+    # (backport van 1.0.11, opencatalogi#3506) op de WOO-lijn, die bij
+    # OpenRegister 1.1.5 hoort. Vervangt de handmatig geïnstalleerde
+    # 1.0.9-woo-2; zonder pin zou een herinstallatie die kwijtraken.
+    versions:
+      opencatalogi: "1.0.9-woo-3"
   frontend:
     host: open.openwoo.app
     tag: "v1.0.0"
