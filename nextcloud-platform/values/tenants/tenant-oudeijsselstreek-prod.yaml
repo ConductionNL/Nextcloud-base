@@ -11,6 +11,12 @@ tenant:
       - opencatalogi
       - openconnector
       - openregister
+    # OpenCatalogi 1.0.9-woo-3: 1.0.9 met de SSRF-fix op POST /api/directory
+    # (backport van 1.0.11, opencatalogi#3506; CVD van deze gemeente). 1.0.11
+    # zelf vraagt OpenRegister 1.1.7 (zie -accept); woo-3 blijft op de 1.1.x-
+    # lijn die deze tenant al draait.
+    versions:
+      opencatalogi: "1.0.9-woo-3"
   frontend:
     host: open.oude-ijsselstreek.nl
     tag: "v1.0.0"
