@@ -24,10 +24,13 @@ tenant:
 image:
   registry: ghcr.io
   repository: conductionnl/nextcloud-images
-  # Soap-enabled image, matching the other soap tenants (vaals-accept,
-  # rijswijk-accept/-prod, ermelo-prod, harderwijk-prod, meerinzicht-prod,
-  # zeewolde-prod) — all seven are pinned to this exact same digest; no
-  # newer NC33 soap build exists yet (confirmed against the registry
-  # directly, not just the Dockerfile). Pinned by digest, not the floating
-  # `fpm-soap` tag — see tenant-rijswijk-accept.yaml for why.
-  tag: "32.0.15-fpm-soap@sha256:0f485cb54d0d00896bb6d2a6fa551caa4d64c178a2152935ba14f42d61f0c16a"
+  # Soap-enabled image. Unlike the other seven soap tenants (still on
+  # 32.0.15, all with real data), bct-accept is still genuinely empty
+  # (Argo OutOfSync as of this change, no custom_apps installed yet) --
+  # so there is no in-place upgrade path to preserve, and it goes
+  # straight to the newest soap build (NC35) instead of 32/33/34.
+  # 33.0.11-fpm-soap and 34.0.6-fpm-soap now also exist in the registry
+  # (ConductionNL/nextcloud-images#5/#6/#7) if another tenant needs a
+  # smaller step later. Pinned by digest, not the floating `fpm-soap`
+  # tag — see tenant-rijswijk-accept.yaml for why.
+  tag: "35.0.3-fpm-soap@sha256:6134b6a4e350442d8ecaffe5d375658381cba89656483f287cb1f5a614c38256"
