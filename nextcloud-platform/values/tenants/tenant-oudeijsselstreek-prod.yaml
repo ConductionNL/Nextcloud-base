@@ -15,8 +15,14 @@ tenant:
     # (backport van 1.0.11, opencatalogi#3506; CVD van deze gemeente). 1.0.11
     # zelf vraagt OpenRegister 1.1.7 (zie -accept); woo-3 blijft op de 1.1.x-
     # lijn die deze tenant al draait.
+    # OpenRegister 1.1.5 in plaats van de geïnstalleerde 1.1.1: 1.1.1 heeft
+    # geen GitHub-release om te pinnen. 1.1.5 (= 1.1.2) is 1.1.1 plus de
+    # full-text chunk search (2 migraties) en is waar woo-3 op getest is.
+    # OpenConnector vast op wat de tenant draait.
     versions:
       opencatalogi: "1.0.9-woo-3"
+      openregister: "1.1.5"
+      openconnector: "0.2.20"
   frontend:
     host: open.oude-ijsselstreek.nl
     tag: "v1.0.0"
