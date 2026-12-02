@@ -15,8 +15,8 @@ tenant:
       - integriq
       - openregister
     versions:
-      opencatalogi: "2.1.56-beta.20261118105009"
-      integriq: "0.4.19-beta.20261118105601"
+      opencatalogi: "2.1.61-beta.20261201112535"
+      integriq: "0.4.22-beta.20261202093331"
       openregister: "2.1.47-beta.1"
   frontend:
     tag: "v1.0.0"
