@@ -24,13 +24,13 @@ tenant:
 image:
   registry: ghcr.io
   repository: conductionnl/nextcloud-images
-  # Soap-enabled image. Unlike the other seven soap tenants (still on
-  # 32.0.15, all with real data), bct-accept is still genuinely empty
-  # (Argo OutOfSync as of this change, no custom_apps installed yet) --
-  # so there is no in-place upgrade path to preserve, and it goes
-  # straight to the newest soap build (NC35) instead of 32/33/34.
-  # 33.0.11-fpm-soap and 34.0.6-fpm-soap now also exist in the registry
-  # (ConductionNL/nextcloud-images#5/#6/#7) if another tenant needs a
-  # smaller step later. Pinned by digest, not the floating `fpm-soap`
-  # tag — see tenant-rijswijk-accept.yaml for why.
-  tag: "35.0.3-fpm-soap@sha256:6134b6a4e350442d8ecaffe5d375658381cba89656483f287cb1f5a614c38256"
+  # Soap-enabled image. The previous comment here was wrong: bct-accept
+  # was NOT empty -- it was actually installed and running on 32.0.15.1,
+  # which jumping straight to 35.0.3 does not support (Nextcloud only
+  # upgrades one major version at a time). That jump crash-looped the
+  # pod for 14h ("upgrading from 32.0.15.1 to 35.0.3.2 is not
+  # supported"). Stepping through sequentially instead: 32 -> 33 now,
+  # then 34, then 35 once each prior upgrade is confirmed healthy.
+  # Pinned by digest, not the floating `fpm-soap` tag — see
+  # tenant-rijswijk-accept.yaml for why.
+  tag: "33.0.11-fpm-soap@sha256:2cca6566c7a2b0d0d529dc11183e8eaa97ccb473df783ea8588d2ef8d035d05f"
