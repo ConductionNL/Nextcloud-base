@@ -24,13 +24,9 @@ tenant:
 image:
   registry: ghcr.io
   repository: conductionnl/nextcloud-images
-  # Soap-enabled image. The previous comment here was wrong: bct-accept
-  # was NOT empty -- it was actually installed and running on 32.0.15.1,
-  # which jumping straight to 35.0.3 does not support (Nextcloud only
-  # upgrades one major version at a time). That jump crash-looped the
-  # pod for 14h ("upgrading from 32.0.15.1 to 35.0.3.2 is not
-  # supported"). Stepping through sequentially instead: 32 -> 33 now,
-  # then 34, then 35 once each prior upgrade is confirmed healthy.
-  # Pinned by digest, not the floating `fpm-soap` tag — see
-  # tenant-rijswijk-accept.yaml for why.
-  tag: "33.0.11-fpm-soap@sha256:2cca6566c7a2b0d0d529dc11183e8eaa97ccb473df783ea8588d2ef8d035d05f"
+  # Soap-enabled image. Stepping bct-accept through one major version at
+  # a time (Nextcloud doesn't support skipping majors): 32 -> 33 done
+  # and confirmed healthy, now 33 -> 34, then 34 -> 35 once this one is
+  # confirmed healthy too. Pinned by digest, not the floating
+  # `fpm-soap` tag — see tenant-rijswijk-accept.yaml for why.
+  tag: "34.0.6-fpm-soap@sha256:fe1192e837d748c71c4de870f4417236c61c1fb3c1894714273fdf0269ca9ba2"
