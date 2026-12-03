@@ -17,7 +17,7 @@ tenant:
       opencatalogi: "1.0.9-woo-3"
   frontend:
     host: open.openwoo.app
-    tag: "v1.0.0"
+    tag: "v1.2.0"
     registry: "ghcr.io"
     repository: "conductionnl/woo-website-v2"
     branding:
