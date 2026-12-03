@@ -25,7 +25,7 @@ tenant:
       openconnector: "0.2.20"
   frontend:
     host: open.oude-ijsselstreek.nl
-    tag: "v1.0.0"
+    tag: "v1.2.0"
     registry: "ghcr.io"
     repository: "conductionnl/woo-website-v2"
     branding:
