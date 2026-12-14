@@ -1,0 +1,60 @@
+# Default values, overschreven via de inline values van de ApplicationSet
+# nextcloud-tenant-document-server. Rendert NIETS tenzij
+# documentServer.enabled true is. Zie docs/DOCUMENT-SERVER.md.
+
+tenant:
+  name: ""                 # tenant.name, ook de namespace
+
+documentServer:
+  enabled: false
+
+  # Hostnaam waarop de browser de editor laadt. De ApplicationSet zet hem op
+  # office.<tenant-host>, tenzij het tenantbestand een eigen host geeft.
+  host: ""
+
+  image:
+    repository: ghcr.io/euro-office/documentserver
+    # Tags dragen een 'v'. Alleen een vaste versie, nooit latest.
+    tag: "v9.3.8"
+    pullPolicy: IfNotPresent
+
+  # Het all-in-one image draait PostgreSQL, RabbitMQ, Redis, nginx en de
+  # converter in één container. Onder de 4 GB geheugen loopt de converter
+  # vast. Requests zijn hier bewust gezet (anders dan de Resource Policy voor
+  # bijzaken): dit is een interactieve dienst, en zonder request zet
+  # Kubernetes de request gelijk aan de limit.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+
+  # Drie PVC's (volumeClaimTemplates). Logs staan op een emptyDir: ze gaan ook
+  # naar stdout en hoeven een herstart niet te overleven.
+  storage:
+    storageClass: ""       # leeg = de default StorageClass van het cluster
+    data: 1Gi              # /var/www/euro-office/Data: runtime.json, gegenereerde sleutels
+    cache: 5Gi             # /var/lib/euro-office/documentserver: open documenten
+    db: 2Gi                # /var/lib/postgresql: edits die nog niet terug zijn naar Nextcloud
+    logsSizeLimit: 1Gi
+
+  # documentserver-prepare4shutdown.sh wacht minstens 30 s en geeft het na
+  # ongeveer 30 minuten op. Kubernetes stopt de pod na deze termijn hoe dan ook.
+  terminationGracePeriodSeconds: 600
+
+  # Mag de document server bestanden ophalen van een privé-adres? Nodig omdat
+  # hij Nextcloud via de interne Service bereikt (StorageUrl).
+  allowPrivateIpAddress: true
+
+  jwt:
+    # Naam van de Secret met sleutel `jwt-secret`, in de namespace van de
+    # tenant. Nextcloud leest dezelfde Secret (eurooffice.config.php).
+    secretName: eurooffice-jwt
+    # ESO: ClusterGenerator voor een nieuw wachtwoord (32 tekens).
+    generatorName: nextcloud-password
+
+  ingress:
+    className: nginx
+    clusterIssuer: letsencrypt-prod
