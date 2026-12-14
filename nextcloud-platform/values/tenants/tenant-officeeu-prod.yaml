@@ -1,0 +1,35 @@
+---
+# officeeu-prod: demo-werkplek voor office.eu op officeeu.commonground.nu.
+# Bestanden plus Nextcloud Office (Euro-Office) in de huisstijl van office.eu.
+#
+# apps: files is een kern-app en staat altijd aan, dus niet in deze lijst (de
+# install-hook zou hem proberen te installeren). thematiq levert de huisstijl:
+# zet na de eerste installatie eenmalig de token-set, het platform kan nog geen
+# app-config per tenant zetten:
+#   occ config:app:set thematiq token_set --value=officeeu
+# launchpad is optioneel.
+#
+# documentServer: demo-tenant, dus de gedeelde demo-server (mode: shared, zie
+# docs/DOCUMENT-SERVER.md). Een klant-tenant krijgt mode: dedicated.
+#
+# image: eurooffice 11.x vraagt Nextcloud 33 t/m 36; de vloot draait 32.
+tenant:
+  name: officeeu-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  secrets:
+    managed: true
+  frontend:
+    enabled: false
+  apps:
+    enabled:
+      - eurooffice
+      - thematiq
+      - launchpad
+  components:
+    documentServer:
+      enabled: true
+      mode: shared
+image:
+  tag: "35.0.3-fpm"
