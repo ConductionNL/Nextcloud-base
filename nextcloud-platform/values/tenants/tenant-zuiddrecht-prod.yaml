@@ -1,8 +1,10 @@
 ---
 # Demogemeente Zuiddrecht: één Nextcloud op vier hostnamen.
 #   cloud.zuiddrecht.nl        werkplek (primaire host, nextcloud.host)
-#   zuiddrecht.nl, www.        publieke website (app portaliq)
+#   zuiddrecht.nl              publieke website (app portaliq)
 #   mijn.zuiddrecht.nl         inlogpagina van het portaal
+#   open.zuiddrecht.nl         open data en publicaties (opencatalogi)
+# www.zuiddrecht.nl staat er niet in: dat A-record wijst naar een andere server.
 # De zone zuiddrecht.nl staat NIET onder external-dns: de vier A-records zet de
 # zone-eigenaar met de hand, DNS only, naar de ingress-loadbalancer
 # (81.24.6.82). Certificaten komen per host via HTTP-01 (letsencrypt-prod).
@@ -19,8 +21,8 @@ tenant:
   hostnameOverride: true
   extraHostnames:
     - zuiddrecht.nl
-    - www.zuiddrecht.nl
     - mijn.zuiddrecht.nl
+    - open.zuiddrecht.nl
   # zuiddrecht.nl is een apex-host. Die krijgt HSTS zonder includeSubDomains;
   # de zone is van de demo, dus de opt-in is hier bewust.
   extraHostnamesAllowApex: true
@@ -49,21 +51,22 @@ tenant:
       - hermiq
       - versioniq
       - registration
-    # Elke Conduction-app gepind op de set die de derde generale repetitie van
-    # 16 oktober 2026 op een verse NC 32.0.13 heeft gedraaid (generieke pins,
-    # PR #140). decidiq staat een release verder: alleen de voorbeelddata van
-    # de vergaderingen is aangepast, zodat de nachtelijke reset slaagt.
+    # openregister, thematiq, launchpad, pipelinq en portaliq op hun beta.1 van
+    # 14 december 2026; opencatalogi en dossiq op hun nieuwste release van die
+    # dag. De andere apps staan nog op de set van de derde generale repetitie
+    # (16 oktober 2026, NC 32.0.13). decidiq staat daar een release verder: alleen
+    # de voorbeelddata van de vergaderingen is aangepast.
     versions:
-      openregister: "2.1.41-unstable.20261016001240"
-      opencatalogi: "2.1.24-unstable.20261015182328"
+      openregister: "2.2.0-beta.1"
+      opencatalogi: "2.2.0-dev.20261214143843"
       filinq: "0.2.7-unstable.20261015234320"
-      thematiq: "1.2.29-unstable.20261016012937"
-      launchpad: "1.1.8-unstable.20261016015758"
+      thematiq: "1.3.0-beta.1"
+      launchpad: "1.2.0-beta.1"
       stackiq: "0.2.7-unstable.20261015120739"
-      dossiq: "0.4.54-unstable.20261016050320"
-      pipelinq: "0.5.21-unstable.20261016025750"
+      dossiq: "0.5.0-dev.20261214143123"
+      pipelinq: "0.6.0-beta.1"
       shillinq: "0.5.7-unstable.20261016045526"
-      portaliq: "0.2.10-unstable.20261016030501"
+      portaliq: "0.3.0-beta.1"
       decidiq: "1.2.7-unstable.20261016094104"
       buildiq: "0.7.17-unstable.20261015170626"
       keepiq: "0.3.12-unstable.20261015140654"
