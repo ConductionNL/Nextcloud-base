@@ -144,4 +144,9 @@ echo "validator-tests OK"
 nextcloud-platform/tests/run-hook-tests.sh >/dev/null
 echo "hook-tests OK"
 
+# Tests voor de gedeelde mail catcher van demo-tenants (charts/demo-mail-catcher
+# en tenant.mail.catcher), gerenderd met Helm. Draait niets tegen een cluster.
+nextcloud-platform/tests/run-mail-catcher-tests.sh >/dev/null
+echo "mail-catcher-tests OK"
+
 echo "verify: OK"

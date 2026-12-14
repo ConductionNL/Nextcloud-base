@@ -624,7 +624,7 @@ validate_frontend_branding() {
 # nextcloud-secrets (smtp-host, smtp-username, smtp-password).
 # fromAddress is alleen het deel vóór de @ (Nextcloud plakt mail_domain erachter);
 # `noreply@zuiddrecht.nl` hier zou `noreply@zuiddrecht.nl@zuiddrecht.nl` opleveren.
-MAIL_KEYS=("enabled" "fromAddress" "domain" "port" "secure")
+MAIL_KEYS=("enabled" "fromAddress" "domain" "port" "secure" "catcher")
 validate_mail() {
     local file="$1"
     local has_error=0
@@ -677,6 +677,22 @@ validate_mail() {
     elif ! [[ "$domain" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$ ]]; then
         log_error "$file: Invalid tenant.mail.domain '$domain' (kleine letters, bv. 'zuiddrecht.nl')"
         has_error=1
+    fi
+
+    # catcher: true = de gedeelde mail catcher voor demo-tenants
+    # (argo/apps/platform-demo-mail.yaml). Host, poort en TLS liggen dan vast.
+    local catcher_type catcher
+    catcher_type=$(yq eval '.tenant.mail.catcher | type' "$file" 2>/dev/null)
+    catcher=$(yq eval '.tenant.mail.catcher' "$file" 2>/dev/null)
+    if [ "$catcher_type" != "!!null" ] && [ "$catcher_type" != "!!bool" ]; then
+        log_error "$file: tenant.mail.catcher moet true of false zijn (een YAML-boolean), niet '$catcher'."
+        has_error=1
+    elif [ "$catcher" = "true" ]; then
+        if [ -n "$port" ] || [ -n "$secure" ]; then
+            log_error "$file: tenant.mail.catcher is true; dan liggen poort en TLS vast (mailpit:1025, zonder TLS). Haal tenant.mail.port en tenant.mail.secure weg."
+            has_error=1
+        fi
+        return $has_error
     fi
 
     if [ -n "$port" ] && ! { [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; }; then

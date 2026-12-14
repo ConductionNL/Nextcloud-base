@@ -84,6 +84,36 @@ Secret, niet via `occ config:system:set` of de beheerpagina.
 `fromAddress` met een @, een ontbrekend domein en `secure: none` zonder poort.
 Een tenant zonder `tenant.mail` rendert byte voor byte hetzelfde als voorheen.
 
+### Mail catcher voor demo-tenants (`tenant.mail.catcher`)
+
+Een demo-tenant (dawo, vng, proxy, officeeu op commonground.nu) verstuurt geen
+echte mail. Met `catcher: true` gaat alles naar één gedeelde Mailpit:
+
+```yaml
+tenant:
+  mail:
+    enabled: true
+    fromAddress: noreply
+    domain: officeeu.commonground.nu
+    catcher: true             # geen port, geen secure, geen smtp-* in de Secret
+```
+
+| Onderdeel | Waar |
+|---|---|
+| Mailpit | `argo/apps/platform-demo-mail.yaml`, chart `charts/demo-mail-catcher`, namespace `platform-demo` |
+| SMTP | `mailpit.platform-demo.svc.cluster.local:1025`, zonder TLS en zonder login; de NetworkPolicy laat alleen namespaces met `app.kubernetes.io/part-of: nextcloud-platform` toe |
+| web-UI | `https://mail.demo.commonground.nu`, gebruiker `demo`, wachtwoord in de Secret `mailpit-ui-auth` (sleutel `password`, door ESO gegenereerd) |
+| bewaren | maximaal 2000 berichten, 7 dagen, op een emptyDir: een herstart wist de inbox |
+
+Wat een demo-tenant inlevert: alle demo-tenants delen één inbox. Wie het
+UI-wachtwoord heeft, leest de mail van elke demo, inclusief
+wachtwoord-resetlinks. Geen echte mailbox van een bezoeker krijgt iets; een
+demo die mail naar buiten moet sturen, gebruikt gewone SMTP. Nooit voor een
+klant-tenant.
+
+`validate-values.sh` weigert `catcher` als tekst en `catcher: true` samen met
+`port` of `secure`.
+
 ## Tenant Reset (Data wissen)
 
 Reset een tenant naar een schone staat **zonder** de configuratie te verwijderen.
