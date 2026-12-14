@@ -37,6 +37,8 @@ hoofdstuk dat je nodig hebt.
   **niet** automatisch opgeruimd — `preserveResourcesOnDeletion: true`)
 - `CONFIG-CHANGES.md` - Nextcloud-config wijzigen via GitOps (env-var vs config.php)
 - `CHECKS-AND-BALANCES.md` - PR-classificatie, labels, checks en gates
+- `DOCUMENT-SERVER.md` - Nextcloud Office (Euro-Office) per tenant:
+  `tenant.components.documentServer`
 
 ## Hoofdstuk 3 - Canary ring en rollouts
 
