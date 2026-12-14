@@ -1,0 +1,21 @@
+{{- if .Values.documentServer.enabled }}
+{{- include "document-server.guard" . }}
+# Interne ingang: Nextcloud praat hiermee (DocumentServerInternalUrl,
+# http://documentserver.<namespace>.svc.cluster.local/).
+apiVersion: v1
+kind: Service
+metadata:
+  name: documentserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "document-server.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+{{- end }}
