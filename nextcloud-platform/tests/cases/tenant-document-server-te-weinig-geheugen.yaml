@@ -1,0 +1,18 @@
+---
+tenant:
+  name: officeeu-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  apps:
+    enabled:
+      - eurooffice
+  components:
+    documentServer:
+      enabled: true
+      mode: dedicated
+      resources:
+        limits:
+          memory: 2Gi
+image:
+  tag: "35.0.3-fpm"

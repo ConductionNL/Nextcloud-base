@@ -144,4 +144,10 @@ echo "validator-tests OK"
 nextcloud-platform/tests/run-hook-tests.sh >/dev/null
 echo "hook-tests OK"
 
+# Tests voor Nextcloud Office (tenant.components.documentServer): de chart
+# charts/tenant-document-server en de twee values-blokken die de sleutel lezen,
+# gerenderd met Helm. Draait niets tegen een cluster.
+nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
+echo "document-server-tests OK"
+
 echo "verify: OK"
