@@ -271,13 +271,15 @@ tenant:
   components:
     documentServer:
       enabled: true
-      mode: dedicated    # own document server in the tenant namespace
+      mode: dedicated    # client tenant: own server. Demo tenant: shared
 image:
   tag: "35.0.3-fpm"
 ```
 
-The server answers on `office.<tenant host>` with its own certificate; set
-`host` to change that. Optional keys, defaults, what both ApplicationSets do
+With `dedicated` the server answers on `office.<tenant host>` with its own
+certificate; set `host` to change that. With `shared` the tenant uses the one
+demo server on `office.demo.commonground.nu` and shares its JWT key with every
+other demo tenant: never for a client. Optional keys, defaults, what both ApplicationSets do
 with the key and how to switch it off again: `docs/DOCUMENT-SERVER.md`. Plan
 about 4 GB of memory per tenant. On a tenant that is already installed, add
 the internal trusted domain by hand (same document, "Een bestaande tenant").
