@@ -1,0 +1,115 @@
+---
+# Euro-Office document server per tenant, als APARTE Application naast
+# `nc-<tenant>`. Zie docs/DOCUMENT-SERVER.md.
+#
+# Wat het levert: een StatefulSet met de document server (Nextcloud Office),
+# een Service, een Ingress op office.<tenant-host> en de JWT-sleutel via ESO.
+# De Nextcloud-kant (app eurooffice, URL's en JWT in eurooffice.config.php)
+# zet `nextcloud-tenants` op basis van dezelfde sleutel in het tenantbestand.
+#
+# Waarom een eigen ApplicationSet en geen vierde source in `nextcloud-tenants`:
+# dezelfde afweging als bij `nextcloud-tenant-routes`. Een source erbij
+# verandert de spec van álle tenant-Applications en laat ze hersyncen, voor een
+# component die op een handvol tenants draait. De post-selector matcht alleen
+# een tenant met `components.documentServer.enabled: true`; een ontbrekende key
+# matcht `In` niet.
+#
+# Uitzetten: `enabled: false`. Door `preserveResourcesOnDeletion: true` (zoals
+# de andere ApplicationSets) blijven de StatefulSet en de PVC's dan staan;
+# docs/DOCUMENT-SERVER.md beschrijft het opruimen.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: nextcloud-tenant-document-server
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=default"]
+
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+
+  generators:
+    - git:
+        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+        revision: release
+        files:
+          - path: "nextcloud-platform/values/tenants/tenant-*.yaml"
+
+      selector:
+        matchExpressions:
+          - key: tenant.components.documentServer.enabled
+            operator: In
+            values:
+              - "true"
+
+  template:
+    metadata:
+      name: "nc-{{ .tenant.name }}-document-server"
+      namespace: argocd
+      labels:
+        app.kubernetes.io/part-of: nextcloud-platform
+        nextcloud.platform/tenant: "{{ .tenant.name }}"
+        nextcloud.platform/environment: "{{ .tenant.environment }}"
+      annotations:
+        argocd.argoproj.io/sync-wave: "{{ default \"1\" .tenant.wave }}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: nextcloud-platform
+
+      source:
+        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+        targetRevision: '{{ if eq (toString .tenant.wave) "0" }}HEAD{{ else if eq .tenant.environment "accept" }}release-accept{{ else }}release{{ end }}'
+        path: charts/tenant-document-server
+        helm:
+          releaseName: "nextcloud-document-server"
+          # De host-afleiding is dezelfde als in nextcloud-tenants; wijzigt die,
+          # dan moet deze mee. De office-host moet ook gelijk zijn aan die in
+          # het values-blok van nextcloud-tenants (DocumentServerUrl);
+          # nextcloud-platform/tests/run-document-server-tests.sh toetst dat.
+          values: |
+            {{- $name := .tenant.name -}}
+            {{- $suffix := regexFind "(accept|test|prod)$" $name -}}
+            {{- $org := regexReplaceAll "-(accept|test|prod)$" $name "" -}}
+            {{- $omgeving := default .tenant.environment $suffix -}}
+            {{- $computedHost := "" -}}
+            {{- if eq $omgeving "prod" -}}
+            {{- $computedHost = printf "%s.commonground.nu" $org -}}
+            {{- else -}}
+            {{- $computedHost = printf "%s.%s.commonground.nu" $org $omgeving -}}
+            {{- end -}}
+            {{- $host := default $computedHost .tenant.hostname -}}
+            {{- $ds := .tenant.components.documentServer -}}
+            {{- $dsHost := default (printf "office.%s" $host) $ds.host }}
+            tenant:
+              name: "{{ $name }}"
+            documentServer:
+              enabled: true
+              host: "{{ $dsHost }}"
+              {{- with $ds.imageTag }}
+              image:
+                tag: "{{ . }}"
+              {{- end }}
+              {{- with $ds.resources }}
+              resources: {{ toJson . }}
+              {{- end }}
+              {{- with $ds.storage }}
+              storage: {{ toJson . }}
+              {{- end }}
+
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{ default .tenant.name .tenant.namespace }}"
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          # De namespace bestaat al; die is van de tenant-Application.
+          - CreateNamespace=false
+          - PrunePropagationPolicy=foreground
