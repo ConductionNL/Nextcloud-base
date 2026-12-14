@@ -195,6 +195,17 @@ spec:
                     value: "{{ .tenant.mail.fromAddress }}"
                   - name: MAIL_DOMAIN
                     value: "{{ .tenant.mail.domain }}"
+                  {{- if eq (toString .tenant.mail.catcher) "true" }}
+                  # Demo-tenant (tenant.mail.catcher): alle mail naar de
+                  # gedeelde mail catcher (argo/apps/platform-demo-mail.yaml),
+                  # zonder TLS en zonder login. Er gaat niets naar buiten.
+                  - name: SMTP_HOST
+                    value: "mailpit.platform-demo.svc.cluster.local"
+                  - name: SMTP_PORT
+                    value: "1025"
+                  - name: SMTP_SECURE
+                    value: ""
+                  {{- else }}
                   - name: SMTP_SECURE
                     value: '{{ if eq (toString .tenant.mail.secure) "none" }}{{ else }}ssl{{ end }}'
                   - name: SMTP_PORT
@@ -217,6 +228,7 @@ spec:
                         name: nextcloud-secrets
                         key: smtp-password
                         optional: true
+                  {{- end }}
                   {{- end }}
                 {{- if eq (toString .tenant.mail.enabled) "true" }}
                 # common.yaml zet smtp.config.php fleet-breed uit; alleen een

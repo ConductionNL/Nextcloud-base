@@ -1,0 +1,40 @@
+# Default values van de gedeelde mail catcher, overschreven door
+# argo/apps/platform-demo-mail.yaml. Zie docs/TENANT-OPERATIONS.md,
+# "Mail catcher voor demo-tenants".
+
+image:
+  repository: axllent/mailpit
+  tag: "v1.34.1"
+  pullPolicy: IfNotPresent
+
+# Hostnaam van de web-UI. Leeg = geen Ingress.
+host: ""
+
+ingress:
+  className: nginx
+  clusterIssuer: letsencrypt-prod
+
+# Mailpit gooit de oudste berichten weg boven dit aantal en ouder dan maxAge.
+# Demo-mail hoeft niet te blijven; de opslag is een emptyDir.
+maxMessages: 2000
+maxAge: 7d
+storageSizeLimit: 1Gi
+
+auth:
+  # Gebruikersnaam voor de web-UI. Het wachtwoord maakt ESO (Secret
+  # mailpit-ui-auth, sleutel `password`).
+  username: demo
+  generatorName: nextcloud-password
+
+# Namespaces met dit label mogen SMTP (1025) gebruiken: elke tenant-namespace
+# draagt het (ApplicationSet nextcloud-tenants).
+smtpClientNamespaceLabel:
+  app.kubernetes.io/part-of: nextcloud-platform
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

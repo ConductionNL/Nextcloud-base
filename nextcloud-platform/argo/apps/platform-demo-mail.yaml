@@ -1,0 +1,49 @@
+---
+# Eén gedeelde mail catcher (Mailpit) voor DEMO-tenants
+# (tenant.mail.catcher: true). Zie docs/TENANT-OPERATIONS.md, "Mail catcher
+# voor demo-tenants".
+#
+# Demo-tenants versturen geen echte mail: alles komt hier binnen, op
+# mailpit.platform-demo.svc.cluster.local:1025, en is te lezen op
+# https://mail.demo.commonground.nu (gebruiker demo, wachtwoord in de Secret
+# mailpit-ui-auth). Nooit voor een klant-tenant: elke demo-tenant ziet daar
+# dezelfde inbox.
+#
+# Host en namespace staan ook in de ApplicationSet nextcloud-tenants;
+# run-mail-catcher-tests.sh toetst dat ze gelijk zijn.
+#
+# Namespace-labels zet platform-demo-office (managedNamespaceMetadata); twee
+# Applications die dezelfde namespace-metadata beheren, vechten erom.
+#
+# Komt pas na een handmatige sync van nextcloud-platform-bootstrap.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-demo-mail
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: nextcloud-platform
+    nextcloud.platform/component: demo-mail
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: nextcloud-platform
+  source:
+    repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+    targetRevision: release
+    path: charts/demo-mail-catcher
+    helm:
+      releaseName: "demo-mail"
+      values: |
+        host: mail.demo.commonground.nu
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: platform-demo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
