@@ -1,0 +1,24 @@
+---
+image:
+  tag: "35.0.3-fpm"
+tenant:
+  name: live-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  phpMemoryLimit: "4096M"
+  secrets:
+    managed: true
+  apps:
+    enabled:
+      - opencatalogi
+      - integriq
+      - openregister
+    versions:
+      opencatalogi: "2.1.61-beta.20261201112535"
+      integriq: "0.4.22-beta.20261202093331"
+      openregister: "2.1.47-beta.1"
+  frontend:
+    tag: "v1.0.0"
+    branding:
+      organisationName: "Gemeente Live"
