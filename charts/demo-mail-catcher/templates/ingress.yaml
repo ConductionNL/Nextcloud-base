@@ -1,0 +1,30 @@
+{{- with .Values.host }}
+# Web-UI voor wie een demo geeft: de mail van alle demo-tenants staat hier
+# door elkaar. Achter MP_UI_AUTH (basic auth door Mailpit zelf).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mailpit
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "mail-catcher.labels" $ | nindent 4 }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ $.Values.ingress.clusterIssuer | quote }}
+spec:
+  ingressClassName: {{ $.Values.ingress.className }}
+  tls:
+    - secretName: mailpit-tls
+      hosts:
+        - {{ . | quote }}
+  rules:
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mailpit
+                port:
+                  name: http
+{{- end }}

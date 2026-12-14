@@ -1,0 +1,6 @@
+apiVersion: v2
+name: demo-mail-catcher
+description: Eén gedeelde mail catcher (Mailpit) voor demo-tenants. Vangt alle uitgaande mail op in plaats van hem te versturen; web-UI achter een wachtwoord.
+type: application
+version: 1.0.0
+appVersion: "v1.34.1"

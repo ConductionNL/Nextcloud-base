@@ -150,4 +150,9 @@ echo "hook-tests OK"
 nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
 echo "document-server-tests OK"
 
+# Tests voor de gedeelde mail catcher van demo-tenants (charts/demo-mail-catcher
+# en tenant.mail.catcher), gerenderd met Helm. Draait niets tegen een cluster.
+nextcloud-platform/tests/run-mail-catcher-tests.sh >/dev/null
+echo "mail-catcher-tests OK"
+
 echo "verify: OK"

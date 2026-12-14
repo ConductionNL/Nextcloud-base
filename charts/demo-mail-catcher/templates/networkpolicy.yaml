@@ -1,0 +1,30 @@
+# SMTP alleen uit tenant-namespaces: een open relay naar een inbox die iedereen
+# met het UI-wachtwoord leest, is genoeg. De web-UI (8025) mag uit elke
+# namespace, want de ingress-controller moet erbij; daar beschermt
+# MP_UI_AUTH.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mailpit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mail-catcher.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mail-catcher.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.smtpClientNamespaceLabel | nindent 14 }}
+      ports:
+        - port: 1025
+          protocol: TCP
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - port: 8025
+          protocol: TCP

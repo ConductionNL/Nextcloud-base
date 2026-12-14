@@ -1,0 +1,22 @@
+# Demo-tenants sturen hun mail naar mailpit.{{ .Release.Namespace }}.svc.cluster.local:1025
+# (tenant.mail.catcher: true).
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailpit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mail-catcher.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "mail-catcher.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: smtp
+      port: 1025
+      targetPort: smtp
+      protocol: TCP
+    - name: http
+      port: 8025
+      targetPort: http
+      protocol: TCP
