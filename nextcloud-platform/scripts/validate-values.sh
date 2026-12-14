@@ -622,7 +622,7 @@ validate_frontend_branding() {
 # wordt stil genegeerd, dus die weigeren we.
 COMPONENT_KEYS=("documentServer")
 DOCUMENT_SERVER_KEYS=("enabled" "mode" "host" "imageTag" "resources" "storage")
-DOCUMENT_SERVER_MODES=("dedicated")
+DOCUMENT_SERVER_MODES=("dedicated" "shared")
 DOCUMENT_SERVER_RESOURCE_KEYS=("requests" "limits")
 DOCUMENT_SERVER_STORAGE_KEYS=("storageClass" "data" "cache" "db" "logsSizeLimit")
 
@@ -691,6 +691,19 @@ validate_document_server() {
     if [ $found -eq 0 ]; then
         log_error "$file: tenant.components.documentServer.mode is '$mode'. Kies expliciet: ${DOCUMENT_SERVER_MODES[*]}."
         has_error=1
+    fi
+
+    # shared = de gedeelde demo-server (argo/apps/platform-demo-office.yaml).
+    # Die heeft één host, één image en één set resources voor alle
+    # demo-tenants; per tenant valt er niets aan te zetten.
+    if [ "$mode" = "shared" ]; then
+        local k
+        for k in host imageTag resources storage; do
+            if [ "$(yq eval "$base.$k | type" "$file" 2>/dev/null)" != "!!null" ]; then
+                log_error "$file: tenant.components.documentServer.$k geldt alleen voor mode: dedicated. De gedeelde demo-server wordt in argo/apps/platform-demo-office.yaml ingesteld."
+                has_error=1
+            fi
+        done
     fi
 
     if ! yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then

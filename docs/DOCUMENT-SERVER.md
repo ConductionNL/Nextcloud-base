@@ -11,6 +11,13 @@ koppeling. Het staat uit tot een tenantbestand het aanzet.
 
 ## Aanzetten
 
+Twee smaken, de keuze staat expliciet in het tenantbestand:
+
+| `mode` | Voor wie | Wat |
+|---|---|---|
+| `dedicated` | klant-tenants | eigen server in de namespace van de tenant, eigen JWT-sleutel, eigen host |
+| `shared` | demo-tenants | de gedeelde demo-server, zie "Gedeeld voor demo-tenants" |
+
 ```yaml
 tenant:
   apps:
@@ -85,6 +92,50 @@ toetst dat.
   naar Nextcloud) en stopt daarna de gebundelde PostgreSQL. Grace period 600 s.
 - Requests staan bewust aan, anders dan de Resource Policy voor bijzaken: dit
   is een interactieve dienst en reken op 4 GB geheugen per tenant.
+
+## Gedeeld voor demo-tenants (`mode: shared`)
+
+Demo-tenants (dawo, vng, proxy, officeeu op commonground.nu) delen één
+server, om geheugen te sparen: één server van 8 GB in plaats van vier van 4.
+
+```yaml
+tenant:
+  components:
+    documentServer:
+      enabled: true
+      mode: shared
+```
+
+| Onderdeel | Waar |
+|---|---|
+| server | `argo/apps/platform-demo-office.yaml`, Application `platform-demo-office`, namespace `platform-demo`, host `office.demo.commonground.nu`, zelfde chart |
+| JWT-bron | ExternalSecret `office-demo-jwt` in `nextcloud-platform`, één keer gegenereerd |
+| per demo-tenant | Application `nc-<tenant>-document-server` met alleen een ExternalSecret die `office-demo-jwt` naar `eurooffice-jwt` kopieert (via de ClusterSecretStore `nextcloud-shared-store`) |
+| Nextcloud | dezelfde `eurooffice.config.php`, met de host en de interne URL van de demo-server; `StorageUrl` blijft de eigen Nextcloud |
+
+`host`, `imageTag`, `resources` en `storage` gelden niet bij `shared`; de
+validator weigert ze. Die stel je in op de demo-Application.
+
+**Wat een demo-tenant inlevert ten opzichte van `dedicated`:**
+
+- **Eén JWT-sleutel voor alle demo-tenants.** Wie hem uit één tenant haalt
+  (een beheerder, of iemand met `occ` of toegang tot de Secret), kan de server
+  laten werken voor elk ander document dat hij een URL kan geven, en
+  verzoeken tekenen alsof ze van een andere demo-tenant komen. JWT per tenant
+  kan niet: de server kent één sleutel.
+- **Eén cache en één database.** Open documenten van alle demo-tenants staan
+  naast elkaar op dezelfde volumes, gescheiden door documentsleutels, niet
+  door namespaces.
+- **Eén `ALLOW_PRIVATE_IP_ADDRESS`.** De server mag het interne netwerk op.
+  Met de gedeelde sleutel is dat een ingang naar elke Nextcloud in het
+  cluster die hij kan bereiken, niet alleen naar de eigen.
+- **Gedeelde storing en gedeelde last.** Valt de server om of loopt hij vol,
+  dan zijn alle demo's tegelijk zonder Office. Eén drukke demo vertraagt de
+  rest. Een update raakt ze allemaal tegelijk.
+- **Eén host.** De editor laadt van `office.demo.commonground.nu`, niet van
+  het eigen domein van de demo.
+
+Daarom nooit voor een klant-tenant.
 
 ## Een bestaande tenant
 

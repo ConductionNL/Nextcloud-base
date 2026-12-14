@@ -36,6 +36,7 @@ readonly CHART="${REPO_ROOT}/charts/tenant-document-server"
 readonly APPSET_DS="${SCRIPT_DIR}/../argo/applicationsets/nextcloud-tenant-document-server.yaml"
 readonly APPSET_NC="${SCRIPT_DIR}/../argo/applicationsets/nextcloud-tenants.yaml"
 readonly TENANTS_DIR="${SCRIPT_DIR}/../values/tenants"
+readonly DEMO_APP="${SCRIPT_DIR}/../argo/apps/platform-demo-office.yaml"
 
 readonly RED='\033[0;31m'
 readonly GREEN='\033[0;32m'
@@ -141,6 +142,27 @@ check "exit niet 0" test "$rc" -ne 0
 check "melding noemt de tag" grep -qF 'geen vaste versie' <<<"$err"
 finish
 
+start "chart: zonder server alleen de gedeelde JWT-kopie"
+helm template t "$CHART" -n officeeu-prod --set documentServer.enabled=true --set tenant.name=officeeu-prod \
+    --set documentServer.server=false --set documentServer.jwt.source=shared >"$WORK/shared.yaml"
+check "kubeconform" kubeconform -strict -ignore-missing-schemas "$WORK/shared.yaml" >/dev/null
+check "alleen een ExternalSecret" test "$(grep -E '^kind:' "$WORK/shared.yaml" | tr '\n' ' ')" = "kind: ExternalSecret "
+check "kopie van office-demo-jwt" test "$(sel 'select(.kind == "ExternalSecret") | .spec.data[0].remoteRef.key' "$WORK/shared.yaml")" = "office-demo-jwt"
+check "in de eigen namespace" test "$(sel 'select(.kind == "ExternalSecret") | .metadata.namespace' "$WORK/shared.yaml")" = "officeeu-prod"
+finish
+
+start "demo-Application: gedeelde server met bronsleutel in nextcloud-platform"
+yq -r '.spec.source.helm.values' "$DEMO_APP" >"$WORK/demo-values.yaml"
+helm template demo-office "$CHART" -n "$(yq '.spec.destination.namespace' "$DEMO_APP")" -f "$WORK/demo-values.yaml" >"$WORK/demo.yaml"
+check "kubeconform" kubeconform -strict -ignore-missing-schemas "$WORK/demo.yaml" >/dev/null
+kinds="$(grep -E '^kind:' "$WORK/demo.yaml" | sort | tr '\n' ' ')"
+check "kinds ($kinds)" test "$kinds" = "kind: ExternalSecret kind: ExternalSecret kind: Ingress kind: Service kind: StatefulSet "
+check "bron in nextcloud-platform, gegenereerd" test \
+    "$(sel 'select(.kind == "ExternalSecret" and .metadata.namespace == "nextcloud-platform") | .metadata.name + " " + .spec.dataFrom[0].sourceRef.generatorRef.kind' "$WORK/demo.yaml")" = "office-demo-jwt ClusterGenerator"
+check "server leest de kopie" test "$(sel 'select(.kind == "StatefulSet") | .spec.template.spec.containers[0].env[] | select(.name == "JWT_SECRET") | .valueFrom.secretKeyRef.name' "$WORK/demo.yaml")" = "eurooffice-jwt"
+check "project staat de namespace toe (*-demo)" grep -qx -- '-demo' <<<"$(yq '.spec.destination.namespace' "$DEMO_APP" | grep -o -- '-demo$')"
+finish
+
 # ---------------------------------------------------------------------------
 # Deel 2: values-blok van nextcloud-tenant-document-server
 # ---------------------------------------------------------------------------
@@ -192,6 +214,24 @@ check "cache 10Gi, db default" test \
     "$(sel 'select(.kind == "StatefulSet") | [.spec.volumeClaimTemplates[].spec.resources.requests.storage] | join(" ")' "$WORK/m-full.yaml")" = "1Gi 10Gi 2Gi"
 finish
 
+cat >"$WORK/shared-t.yaml" <<'YAML'
+tenant:
+  name: officeeu-prod
+  environment: prod
+  components:
+    documentServer:
+      enabled: true
+      mode: shared
+YAML
+
+start "appset document server: shared levert alleen de JWT-kopie"
+ds_values "$WORK/shared-t.yaml" >"$WORK/v-shared.yaml"
+check "server false" test "$(yq .documentServer.server "$WORK/v-shared.yaml")" = "false"
+check "jwt shared" test "$(yq .documentServer.jwt.source "$WORK/v-shared.yaml")" = "shared"
+helm template t "$CHART" -n officeeu-prod -f "$WORK/v-shared.yaml" >"$WORK/m-shared.yaml"
+check "alleen een ExternalSecret" test "$(grep -E '^kind:' "$WORK/m-shared.yaml" | tr '\n' ' ')" = "kind: ExternalSecret "
+finish
+
 start "appset document server: selector matcht alleen enabled true"
 check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0].key' "$APPSET_DS")" = "tenant.components.documentServer.enabled"
 check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET_DS")" = '["true"]'
@@ -216,6 +256,16 @@ finish
 start "nextcloud-tenants: office-host gelijk in beide ApplicationSets (afgeleid)"
 nc_values "$WORK/min.yaml" >"$WORK/nc-min.yaml"
 check "DocumentServerUrl" grep -qF "'DocumentServerUrl' => 'https://$(yq .documentServer.host "$WORK/v-min.yaml")/'" <(php_conf "$WORK/nc-min.yaml")
+finish
+
+start "nextcloud-tenants: shared wijst naar de demo-server"
+nc_values "$WORK/shared-t.yaml" >"$WORK/nc-shared.yaml"
+demo_host="$(yq '.documentServer.host' "$WORK/demo-values.yaml")"
+demo_ns="$(yq '.spec.destination.namespace' "$DEMO_APP")"
+check "DocumentServerUrl = host van de demo-Application" grep -qF "'DocumentServerUrl' => 'https://${demo_host}/'" <(php_conf "$WORK/nc-shared.yaml")
+check "DocumentServerInternalUrl in de demo-namespace" grep -qF "'DocumentServerInternalUrl' => 'http://documentserver.${demo_ns}.svc.cluster.local/'" <(php_conf "$WORK/nc-shared.yaml")
+check "StorageUrl blijft de eigen Nextcloud" grep -qF "'StorageUrl' => 'http://nextcloud.officeeu-prod.svc.cluster.local:8080/'" <(php_conf "$WORK/nc-shared.yaml")
+check "zelfde JWT-mount" test "$(yq '.nextcloud.extraVolumes[0].secret.secretName' "$WORK/nc-shared.yaml")" = "eurooffice-jwt"
 finish
 
 start "nextcloud-tenants: elk bestaand tenantbestand zonder documentServer krijgt niets"
