@@ -27,6 +27,13 @@ tenant:
       - eurooffice
       - thematiq
       - launchpad
+  # Demo: alle mail naar de gedeelde mail catcher (mail.demo.commonground.nu),
+  # niets naar buiten. Zie docs/TENANT-OPERATIONS.md.
+  mail:
+    enabled: true
+    fromAddress: noreply
+    domain: officeeu.commonground.nu
+    catcher: true
   components:
     documentServer:
       enabled: true
