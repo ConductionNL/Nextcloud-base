@@ -1,4 +1,4 @@
-{{- if .Values.documentServer.enabled }}
+{{- if and .Values.documentServer.enabled .Values.documentServer.server }}
 {{- include "document-server.guard" . }}
 {{- $host := .Values.documentServer.host }}
 # Ingang voor de browser (DocumentServerUrl). Eigen host met een eigen

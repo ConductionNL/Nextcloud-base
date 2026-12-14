@@ -1,0 +1,73 @@
+---
+# Eén gedeelde Euro-Office document server voor DEMO-tenants
+# (tenant.components.documentServer.mode: shared). Zie docs/DOCUMENT-SERVER.md,
+# "Gedeeld voor demo-tenants".
+#
+# Draait in de namespace platform-demo (valt onder `*-demo` in het AppProject
+# nextcloud-platform), op https://office.demo.commonground.nu. Alle
+# demo-tenants delen deze server en één JWT-sleutel (office-demo-jwt in
+# nextcloud-platform). Nooit voor een klant-tenant: die krijgt
+# mode: dedicated.
+#
+# Host en namespace staan ook in de ApplicationSets nextcloud-tenants en
+# nextcloud-tenant-document-server; run-document-server-tests.sh toetst dat ze
+# gelijk zijn.
+#
+# Komt pas na een handmatige sync van nextcloud-platform-bootstrap. Volgt
+# `release`, zoals de productietenants.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-demo-office
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: nextcloud-platform
+    nextcloud.platform/component: demo-office
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: nextcloud-platform
+  source:
+    repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+    targetRevision: release
+    path: charts/tenant-document-server
+    helm:
+      releaseName: "demo-office"
+      values: |
+        tenant:
+          name: platform-demo
+        documentServer:
+          enabled: true
+          server: true
+          host: office.demo.commonground.nu
+          jwt:
+            source: shared
+            generateSharedSource: true
+          # Eén server voor alle demo-tenants: meer ruimte dan een eigen
+          # server, minder dan vier eigen servers samen.
+          resources:
+            requests:
+              cpu: "1"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          storage:
+            cache: 20Gi
+            db: 5Gi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: platform-demo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    # Het label laat de NetworkPolicies van het platform deze namespace
+    # herkennen, zoals bij elke tenant-namespace.
+    managedNamespaceMetadata:
+      labels:
+        app.kubernetes.io/part-of: nextcloud-platform
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground

@@ -1,4 +1,4 @@
-{{- if .Values.documentServer.enabled }}
+{{- if and .Values.documentServer.enabled .Values.documentServer.server }}
 {{- include "document-server.guard" . }}
 {{- $ds := .Values.documentServer }}
 # Eén replica. Het all-in-one image houdt zijn eigen PostgreSQL, RabbitMQ en
