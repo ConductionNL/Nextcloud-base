@@ -104,6 +104,11 @@ spec:
               {{- end -}}
               {{- $appapiEnabled := default false .tenant.features.appapi -}}
               {{- $phpMemoryLimit := default "2048M" .tenant.phpMemoryLimit -}}
+              {{- /* Nextcloud Office (tenant.components.documentServer); de server zelf komt uit nextcloud-tenant-document-server. */ -}}
+              {{- $ns := default .tenant.name .tenant.namespace -}}
+              {{- $dsOn := eq (toString .tenant.components.documentServer.enabled) "true" -}}
+              {{- $dsHost := default (printf "office.%s" $host) .tenant.components.documentServer.host -}}
+              {{- $dsInternal := printf "http://documentserver.%s.svc.cluster.local/" $ns -}}
               fullnameOverride: "nextcloud"
               commonLabels:
                 nextcloud.platform/tenant: "{{ .tenant.name }}"
@@ -113,6 +118,44 @@ spec:
                 host: "{{ $host }}"
                 trustedDomains:
                   - "{{ $host }}"
+                  {{- if $dsOn }}
+                  # De document server haalt bestanden op en meldt het opslaan
+                  # via de interne Service (StorageUrl). Net als elke trusted
+                  # domain alleen bij de eerste installatie geschreven; zie
+                  # docs/DOCUMENT-SERVER.md voor een bestaande tenant.
+                  - "nextcloud.{{ $ns }}.svc.cluster.local"
+                  {{- end }}
+                {{- if $dsOn }}
+                # Nextcloud Office: de app eurooffice leest deze systeemwaarden
+                # zolang in zijn eigen beheerinstellingen niets is opgeslagen
+                # (de app-config gaat voor). De JWT-sleutel staat niet in deze
+                # ConfigMap maar in de Secret eurooffice-jwt (ESO), die als
+                # bestand gemount is: optional, zodat de pod start als ESO hem
+                # nog niet heeft geschreven, en kubelet vult hem daarna aan.
+                configs:
+                  eurooffice.config.php: |-
+                    <?php
+                    $eoJwtFile = '/run/secrets/eurooffice/jwt-secret';
+                    $CONFIG = array (
+                      'eurooffice' => array (
+                        'DocumentServerUrl' => 'https://{{ $dsHost }}/',
+                        'DocumentServerInternalUrl' => '{{ $dsInternal }}',
+                        'StorageUrl' => 'http://nextcloud.{{ $ns }}.svc.cluster.local:8080/',
+                        'jwt_secret' => is_readable($eoJwtFile) ? trim((string) file_get_contents($eoJwtFile)) : '',
+                        'jwt_header' => 'Authorization',
+                      ),
+                    );
+                extraVolumes:
+                  - name: eurooffice-jwt
+                    secret:
+                      secretName: eurooffice-jwt
+                      optional: true
+                      defaultMode: 0440
+                extraVolumeMounts:
+                  - name: eurooffice-jwt
+                    mountPath: /run/secrets/eurooffice
+                    readOnly: true
+                {{- end }}
                 extraEnv:
                   - name: PHP_MEMORY_LIMIT
                     value: "{{ $phpMemoryLimit }}"
