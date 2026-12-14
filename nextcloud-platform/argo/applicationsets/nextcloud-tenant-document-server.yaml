@@ -2,8 +2,10 @@
 # Euro-Office document server per tenant, als APARTE Application naast
 # `nc-<tenant>`. Zie docs/DOCUMENT-SERVER.md.
 #
-# Wat het levert: een StatefulSet met de document server (Nextcloud Office),
-# een Service, een Ingress op office.<tenant-host> en de JWT-sleutel via ESO.
+# Wat het levert bij mode: dedicated: een StatefulSet met de document server
+# (Nextcloud Office), een Service, een Ingress op office.<tenant-host> en de
+# JWT-sleutel via ESO. Bij mode: shared alleen een kopie van de JWT-sleutel van
+# de gedeelde demo-server (argo/apps/platform-demo-office.yaml).
 # De Nextcloud-kant (app eurooffice, URL's en JWT in eurooffice.config.php)
 # zet `nextcloud-tenants` op basis van dezelfde sleutel in het tenantbestand.
 #
@@ -88,6 +90,13 @@ spec:
               name: "{{ $name }}"
             documentServer:
               enabled: true
+              {{- if eq (toString $ds.mode) "shared" }}
+              # Gedeelde demo-server (argo/apps/platform-demo-office.yaml):
+              # hier alleen de kopie van de gedeelde JWT-sleutel.
+              server: false
+              jwt:
+                source: shared
+              {{- else }}
               host: "{{ $dsHost }}"
               {{- with $ds.imageTag }}
               image:
@@ -98,6 +107,7 @@ spec:
               {{- end }}
               {{- with $ds.storage }}
               storage: {{ toJson . }}
+              {{- end }}
               {{- end }}
 
       destination:

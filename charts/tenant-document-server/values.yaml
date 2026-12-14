@@ -8,6 +8,11 @@ tenant:
 documentServer:
   enabled: false
 
+  # false = geen eigen server, alleen de JWT-kopie voor Nextcloud. Zo gebruikt
+  # een demo-tenant de gedeelde server (mode: shared, zie
+  # docs/DOCUMENT-SERVER.md).
+  server: true
+
   # Hostnaam waarop de browser de editor laadt. De ApplicationSet zet hem op
   # office.<tenant-host>, tenzij het tenantbestand een eigen host geeft.
   host: ""
@@ -52,8 +57,18 @@ documentServer:
     # Naam van de Secret met sleutel `jwt-secret`, in de namespace van de
     # tenant. Nextcloud leest dezelfde Secret (eurooffice.config.php).
     secretName: eurooffice-jwt
+    # generate: ESO maakt een eigen sleutel met de ClusterGenerator.
+    # shared:   ESO kopieert de gedeelde sleutel `sharedSecretName` uit de
+    #           namespace nextcloud-platform via de ClusterSecretStore.
+    source: generate
     # ESO: ClusterGenerator voor een nieuw wachtwoord (32 tekens).
     generatorName: nextcloud-password
+    sharedStore: nextcloud-shared-store
+    sharedSecretName: office-demo-jwt
+    # Alleen op de gedeelde server zelf: maak de gedeelde bronsleutel aan in
+    # de namespace nextcloud-platform (waar de ClusterSecretStore leest).
+    generateSharedSource: false
+    sharedSourceNamespace: nextcloud-platform
 
   ingress:
     className: nginx

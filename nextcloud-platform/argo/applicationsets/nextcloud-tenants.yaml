@@ -107,8 +107,10 @@ spec:
               {{- /* Nextcloud Office (tenant.components.documentServer); de server zelf komt uit nextcloud-tenant-document-server. */ -}}
               {{- $ns := default .tenant.name .tenant.namespace -}}
               {{- $dsOn := eq (toString .tenant.components.documentServer.enabled) "true" -}}
-              {{- $dsHost := default (printf "office.%s" $host) .tenant.components.documentServer.host -}}
-              {{- $dsInternal := printf "http://documentserver.%s.svc.cluster.local/" $ns -}}
+              {{- $dsShared := eq (toString .tenant.components.documentServer.mode) "shared" -}}
+              {{- /* mode shared: de gedeelde demo-server uit argo/apps/platform-demo-office.yaml. */ -}}
+              {{- $dsHost := ternary "office.demo.commonground.nu" (default (printf "office.%s" $host) .tenant.components.documentServer.host) $dsShared -}}
+              {{- $dsInternal := printf "http://documentserver.%s.svc.cluster.local/" (ternary "platform-demo" $ns $dsShared) -}}
               fullnameOverride: "nextcloud"
               commonLabels:
                 nextcloud.platform/tenant: "{{ .tenant.name }}"
