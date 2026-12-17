@@ -16,6 +16,9 @@ tenant:
       openconnector: "0.2.24"
       openregister: "1.1.5"
   frontend:
-    tag: "v1.0.0"
+    tag: "v1.3.0"
     branding:
-      organisationName: "Gemeente Vlaardingen"
+      organisationName: "gemeente Vlaardingen"
+      themeClassname: "vlaardingen-theme"
+      jumbotronImageUrl: https://raw.githubusercontent.com/ConductionNL/woo-website-assets/refs/heads/main/municipalities/vlaardingen/jumbotron.webp
+      faviconUrl: https://raw.githubusercontent.com/ConductionNL/woo-website-assets/refs/heads/main/municipalities/vlaardingen/favicon.ico
