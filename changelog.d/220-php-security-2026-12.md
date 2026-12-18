@@ -10,7 +10,7 @@ oorzaak weg.
   dezelfde tag, met de digest van de herbouw op PHP 8.3.38 (image-config:
   `PHP_VERSION=8.3.38`, `NEXTCLOUD_VERSION=32.0.15`). Raakt alle tenants zonder
   eigen `image:`-override.
-- In een aparte tenant-PR (mag buiten het platformvenster):
+- In tenant-PR #219 (mag buiten het platformvenster):
   - de zeven soap-tenants (`ermelo-prod`, `harderwijk-prod`,
     `meerinzicht-prod`, `rijswijk-accept`, `rijswijk-prod`, `vaals-accept`,
     `zeewolde-prod`) naar de herbouwde `32.0.15-fpm-soap` (PHP 8.3.38);
@@ -22,3 +22,7 @@ oorzaak weg.
 
 Let op na de sync van de 35-tenants: controleer het `maintenance`-veld in
 `status.php` (zie de rollout van live-prod naar NC 35).
+
+Uitgerold op vrijdag 2026-12-18 overdag, buiten het platformvenster, via een
+handmatige `scheduled-merge`-run met `ignore_window` (canary-poort blijft
+actief). Besluit van 2026-12-17: deze update niet over het weekend laten liggen.
