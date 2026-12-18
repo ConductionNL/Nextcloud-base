@@ -142,9 +142,13 @@ externalDatabase:
 # maar plakt `tag` letterlijk achter `repository:`, dus `@sha256:` in de tag
 # komt in de podspec en dwingt de pull af. Bij een volgende tag: digest
 # meenemen of weghalen, nooit een oude digest onder een nieuwe tag laten.
+#
+# Digest bijgewerkt 2026-12-18 (PHP security release 2026-12-17): zelfde
+# tag, herbouwd op PHP 8.3.38. Gecontroleerd in de image-config:
+# PHP_VERSION=8.3.38, NEXTCLOUD_VERSION=32.0.15.
 image:
   repository: nextcloud
-  tag: "32.0.15-fpm@sha256:2207fa4f5394eaceab05db4b492ca0a489ffac4e69357e64bdf951851f8a512b"
+  tag: "32.0.15-fpm@sha256:9b45a07ed05cd8484163fba214c63ce175b1c0f57cdc0b9cd4d3ff8c73bc3e11"
   pullPolicy: IfNotPresent
 
 # Replica count (can be overridden per env/tenant)
