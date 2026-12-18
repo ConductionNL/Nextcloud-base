@@ -28,4 +28,4 @@ image:
   # upgrade (Nextcloud doesn't support skipping majors). 33 and 34 are
   # both confirmed healthy. Pinned by digest, not the floating
   # `fpm-soap` tag — see tenant-rijswijk-accept.yaml for why.
-  tag: "35.0.3-fpm-soap@sha256:6134b6a4e350442d8ecaffe5d375658381cba89656483f287cb1f5a614c38256"
+  tag: "35.0.4-fpm-soap@sha256:2e413bb3208196bd10d08d430e990278567bcb61eb9c76572b41768e9055d2c3"
