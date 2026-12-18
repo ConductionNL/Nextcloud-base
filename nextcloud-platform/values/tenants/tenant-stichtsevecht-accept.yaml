@@ -17,7 +17,7 @@ tenant:
       openregister: "1.1.5"
   frontend:
     tag: "v1.0.0"
-    host: acceptatie-open.stichtsevecht.nl    
+    host: acceptatie-open.stichtsevecht.nl
     tls:
       secretName: acceptatie-open-stichtsevecht-nl-tls
       issuer: letsencrypt-prod
