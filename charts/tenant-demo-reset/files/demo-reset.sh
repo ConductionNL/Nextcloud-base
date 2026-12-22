@@ -473,6 +473,12 @@ take_golden() {
   nc sh -c "rm -rf '${STORE}/incoming' && mkdir -p '${STORE}/incoming/data' && cd '${DATA}' && \
 tar -cf - --exclude=./nextcloud.log --exclude='./nextcloud.log.*' --exclude=./audit.log \
 --exclude=./conduction-apps.log --exclude=./.conduction-apps-state . | tar -xpf - -C '${STORE}/incoming/data'"
+  # De kopie is van root en niet schrijfbaar voor groep en anderen. tar -p
+  # hield www-data als eigenaar; dan kon code die als www-data draait
+  # bestanden in de momentopname zetten die elke nacht terugkomen. De map
+  # zelf ook: een www-data die demo-reset/ mag schrijven, kan golden/ vervangen.
+  nc sh -c "chown root:root '${STORE}' && chmod 0755 '${STORE}' && \
+chown -R root:root '${STORE}/incoming' && chmod -R go-w '${STORE}/incoming'"
 
   # De live staat is vanaf hier niet meer nodig: zo kort mogelijk offline.
   maint_off
@@ -732,7 +738,7 @@ reset_to_golden() {
 
   nc sh -c "find '${DATA}' -mindepth 1 -maxdepth 1 ! -name nextcloud.log ! -name 'nextcloud.log.*' \
 ! -name audit.log ! -name conduction-apps.log ! -name .conduction-apps-state -exec rm -rf {} + && \
-cp -a '${STORE}/golden/data/.' '${DATA}/'"
+cp -a '${STORE}/golden/data/.' '${DATA}/' && chown -R www-data:www-data '${DATA}'"
   log "datamap teruggezet"
 
   apply_app_plan "${plan}"

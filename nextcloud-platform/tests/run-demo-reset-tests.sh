@@ -377,6 +377,12 @@ fi
 exec /bin/df "$@"
 EOF
 
+# chown: de tests draaien niet als root; log alleen wat er gevraagd werd.
+cat >"$STUBS/chown" <<'EOF'
+#!/usr/bin/env bash
+echo "chown $*" >>"$FAKE_STATE/chown.log"
+EOF
+
 # su -p www-data -s /bin/sh -c "<cmd>": draai <cmd> met dezelfde omgeving.
 cat >"$STUBS/su" <<'EOF'
 #!/usr/bin/env bash
@@ -656,6 +662,22 @@ check "credential-check in de tenant-database" grep -qF 'oc_authtoken WHERE type
 run_script reset
 check "exit 0" test "$RC" -eq 0
 check "reset logt de beheerders" grep -qF 'beheerders erin: admin,sanne' "$WORK/out"
+finish
+
+start "script: de momentopname is van root en niet schrijfbaar voor groep of anderen"
+new_tenant
+chmod -R g+w,o+w "$FAKE_ROOT/var/www/html/data/sanne"
+run_script golden
+check "exit 0" test "$RC" -eq 0
+G="$FAKE_ROOT/var/www/demo-reset"
+check "incoming naar root" grep -qxF "chown -R root:root $G/incoming" "$FAKE_STATE/chown.log"
+check "demo-reset/ zelf naar root" grep -qxF "chown root:root $G" "$FAKE_STATE/chown.log"
+check "niets in de momentopname schrijfbaar voor groep of anderen" test -z "$(find "$G/golden" -perm /022)"
+check "demo-reset/ 0755" test "$(stat -c %a "$G")" = "755"
+: >"$FAKE_STATE/chown.log"
+run_script reset
+check "reset: exit 0" test "$RC" -eq 0
+check "teruggezette datamap weer van www-data" grep -qxF "chown -R www-data:www-data $FAKE_ROOT/var/www/html/data" "$FAKE_STATE/chown.log"
 finish
 
 start "script: golden weigert als de tenant al in onderhoud staat"

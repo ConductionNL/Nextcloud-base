@@ -47,6 +47,14 @@ geen netwerkpad naar Postgres nodig.
 `/var/www/` is de subPath `root` van de Nextcloud-chart. Die valt buiten de
 codeboom die de image bij een upgrade met rsync overschrijft.
 
+`/var/www/demo-reset` en de momentopname zijn van root en niet schrijfbaar voor
+groep of anderen. Code die als www-data draait, kan er dus niets in zetten dat
+elke nacht terugkomt. Bij het terugzetten krijgt de datamap weer www-data als
+eigenaar. Kanttekening: de pod heeft `fsGroup: 33` met
+`fsGroupChangePolicy: OnRootMismatch`. Klopt de groep van de volume-root niet
+meer, dan zet de kubelet bij het mounten de hele boom op groep 33 met
+groepsschrijfrecht; de volgende momentopname zet het weer recht.
+
 ### Wat niet wordt teruggezet
 
 | Wat | Waarom |
