@@ -241,8 +241,10 @@ kubectl exec -n "$NS" nextcloud-postgresql-0 -c postgresql -- sh -c \
 
 - **De ApplicationSet moet er komen.** `argo/` heeft geen `automated`; een mens
   synct `nextcloud-platform-bootstrap` na de merge.
-- **Het image `alpine/k8s:1.29.2`** moet te pullen zijn. Het is hetzelfde image
-  als de credential-refresh CronJob in cluster-infra.
+- **Het image `alpine/k8s:1.29.2`**, gepind op digest
+  (`charts/tenant-demo-reset/values.yaml`), moet te pullen zijn. Het is
+  hetzelfde image als de credential-refresh CronJob in cluster-infra. Een
+  nieuwe versie is een nieuwe tag plus digest in die values.
 - **De AppProject `nextcloud-platform`** staat Role en RoleBinding al toe
   (sinds 2026-08-07) en CronJob via `batch`. Geen wijziging nodig.
 - **Ruimte in Postgres.** Tijdens een reset en tijdens het nemen van een

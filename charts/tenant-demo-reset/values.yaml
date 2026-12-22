@@ -53,8 +53,14 @@ demoReset:
 image:
   # Hetzelfde image als de credential-refresh CronJob in cluster-infra: kubectl,
   # jq en curl in één.
+  #
+  # Op digest gepind: dit image krijgt pods/exec in de Nextcloud- en de
+  # Postgres-pod van de tenant, dus een opnieuw gepushte tag mag hier niets
+  # veranderen. De tag staat erbij voor de leesbaarheid. De digest is die van
+  # de manifest list (multi-arch) van alpine/k8s:1.29.2 op Docker Hub.
   repository: alpine/k8s
   tag: "1.29.2"
+  digest: sha256:a51aa37f0a34ff827c7f2f9cb7f6fbb8f0e290fa625341be14c2fcc4b1880f60
   pullPolicy: IfNotPresent
 
 job:

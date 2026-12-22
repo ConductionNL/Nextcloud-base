@@ -107,6 +107,9 @@ check "Role alleen pods get/list en pods/exec create/get" test \
 check "script in ConfigMap gelijk aan files/demo-reset.sh" test \
     "$(yq 'select(.kind == "ConfigMap") | .data["demo-reset.sh"]' "$WORK/on.yaml")" = "$(cat "$SCRIPT")"
 check "geen requests (Resource Policy)" not grep -q 'requests:' "$WORK/on.yaml"
+check "image op tag en digest" test \
+    "$(yq -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].image' "$WORK/on.yaml" | sort -u)" = \
+    "alpine/k8s:1.29.2@sha256:a51aa37f0a34ff827c7f2f9cb7f6fbb8f0e290fa625341be14c2fcc4b1880f60"
 finish
 
 start "chart: limitApps komt als env door, en ontbreekt als hij leeg is"

@@ -49,7 +49,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: demo-reset
-      image: "{{ $root.Values.image.repository }}:{{ $root.Values.image.tag }}"
+      image: "{{ $root.Values.image.repository }}:{{ $root.Values.image.tag }}@{{ required "image.digest is verplicht: dit image krijgt pods/exec" $root.Values.image.digest }}"
       imagePullPolicy: {{ $root.Values.image.pullPolicy }}
       command: ["bash", "/scripts/demo-reset.sh", {{ .mode | quote }}]
       env:

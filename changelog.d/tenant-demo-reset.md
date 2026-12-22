@@ -36,5 +36,6 @@ laat vervallen. Eerste gebruik: werkplek-apps alleen voor medewerkers in
 Zuiddrecht, inwoners zien het portaal.
 
 **Openstaand:** de ApplicationSet komt pas na een handmatige sync van
-`nextcloud-platform-bootstrap`. Het image `alpine/k8s:1.29.2` is op tag
-gepind, niet op digest. Nooit op een cluster gedraaid.
+`nextcloud-platform-bootstrap`. Het image `alpine/k8s:1.29.2` is op digest
+gepind, maar staat nog niet in een eigen registry. Nooit op een cluster
+gedraaid.
