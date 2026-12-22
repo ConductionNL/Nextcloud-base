@@ -1,0 +1,31 @@
+---
+tenant:
+  name: bct-accept
+  environment: accept
+  wave: "1"
+  dbType: mariadb
+  secrets:
+    managed: true
+  apps:
+    enabled:
+      - opencatalogi
+      - integriq
+      - openregister
+    versions:
+      opencatalogi: "2.1.61-beta.20261201112535"
+      integriq: "0.4.22-beta.20261202093331"
+      openregister: "2.1.47-beta.1"
+  frontend:
+    branding:
+      organisationName: "Gemeente bct"
+      themeClassname: "bct-theme"
+      jumbotronImageUrl: "https://github.com/ConductionNL/woo-website-bct/blob/main/jumbotron.jpg?raw=true"
+
+image:
+  registry: ghcr.io
+  repository: conductionnl/nextcloud-images
+  # Soap-enabled image. Final hop of the sequential 32 -> 33 -> 34 -> 35
+  # upgrade (Nextcloud doesn't support skipping majors). 33 and 34 are
+  # both confirmed healthy. Pinned by digest, not the floating
+  # `fpm-soap` tag — see tenant-rijswijk-accept.yaml for why.
+  tag: "35.0.4-fpm-soap@sha256:2e413bb3208196bd10d08d430e990278567bcb61eb9c76572b41768e9055d2c3"

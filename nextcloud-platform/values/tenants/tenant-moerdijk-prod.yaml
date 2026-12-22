@@ -1,35 +1,31 @@
+---
 tenant:
   name: moerdijk-prod
   environment: prod
   wave: "1"
-  dbType: mariadb
-  # Temporary hostname during migration — remove this line to cut over to moerdijk.commonground.nu
-  hostname: moerdijk.migrate.commonground.nu
-  features:
-    appapi: false
+  dbType: postgres
+  secrets:
+    managed: true
   apps:
     enabled:
       - opencatalogi
       - openconnector
       - openregister
-  # Migratie legacy frontend (ns moerdijk) 2026-07-06 — waardes 1:1 uit de
-  # legacy deploy (tag dev = huidige legacy tag; bewust later bumpen).
-  # Favicon is een inline data-URI en gaat live mee (ignore-diff).
+    versions:
+      opencatalogi: "1.0.9"
+      openconnector: "0.2.24"
+      openregister: "1.1.5"
   frontend:
-    registry: docker.io
-    repository: conduction2022/woo-website-v2
-    tag: dev
+    tag: "v1.0.0"
     host: open.moerdijk.nl
-    # De prod-data staat nog op de LEGACY nextcloud (moerdijk.commonground.nu);
-    # tenant.hostname hierboven is het migrate-host en zou anders de upstream
-    # worden. Verwijder deze override samen met de hostname-regel bij de
-    # backend-cutover.
-    upstreamHost: moerdijk.commonground.nu
     tls:
       secretName: open-moerdijk-nl-tls
-      issuer: letsencrypt-prod
+      # Betaald Sectigo-cert (verloopt 27 mei 2027), handmatig gezaaid.
+      # issuer: none => geen cert-manager-annotatie op de Ingress, dus geen
+      # Certificate-object en geen Let's Encrypt die het klantcert overschrijft.
+      issuer: none
     branding:
-      organisationName: Gemeente Moerdijk
-      themeClassname: moerdijk-theme
-      jumbotronImageUrl: https://raw.githubusercontent.com/ConductionNL/woo-website-assets/refs/heads/main/municipalities/moerdijk/jumbotron.webp
-      faviconUrl: https://raw.githubusercontent.com/ConductionNL/woo-website-assets/refs/heads/main/municipalities/moerdijk/favicon.ico
+      organisationName: "Gemeente Moerdijk"
+      themeClassname: "moerdijk-theme"
+      jumbotronImageUrl: "https://raw.githubusercontent.com/ConductionNL/woo-website-assets/cb2a9c865cdf0c95828859b2bf6da4de679d84e9/municipalities/moerdijk/jumbotron.webp"
+      faviconUrl: "https://raw.githubusercontent.com/ConductionNL/woo-website-assets/main/municipalities/moerdijk/favicon.ico"
