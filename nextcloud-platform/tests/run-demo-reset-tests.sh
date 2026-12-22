@@ -26,7 +26,7 @@
 #
 # Writes: alleen in een eigen mktemp-map
 # Idempotent: ja
-# Requires: bash, helm, kubeconform, jq, tar, find, cp
+# Requires: bash, helm, kubeconform, jq, yq (v4), git, tar, find, cp
 #
 # Usage:
 #   ./run-demo-reset-tests.sh            # alle cases
@@ -54,7 +54,7 @@ WORK="$(mktemp -d)"
 readonly WORK
 trap 'rm -rf "$WORK"' EXIT
 
-for tool in helm kubeconform jq; do
+for tool in helm kubeconform jq yq git; do
     command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool ontbreekt" >&2; exit 1; }
 done
 
