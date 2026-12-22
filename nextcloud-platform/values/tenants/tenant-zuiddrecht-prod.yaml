@@ -1,0 +1,98 @@
+---
+# Demogemeente Zuiddrecht, eerste stap: de werkplek op cloud.zuiddrecht.nl.
+# zuiddrecht.nl, www. en mijn. (portaliq) volgen later met tenant.extraHostnames
+# uit PR #138.
+# De zone zuiddrecht.nl staat NIET onder external-dns: de A-records zet de
+# zone-eigenaar met de hand, DNS only, naar de ingress-loadbalancer
+# (81.24.6.82). Het certificaat komt via HTTP-01 (letsencrypt-prod).
+image:
+  # Nextcloud 35, dezelfde gepinde image als tenant-live-prod.
+  tag: "35.0.4-fpm@sha256:fdde04203ecba97ea23fd1bd09a1f4630a921ce4628d839a37de75d93dc59300"
+tenant:
+  name: zuiddrecht-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  # ESO maakt nextcloud-secrets aan, zoals bij elke nieuwe tenant.
+  secrets:
+    managed: true
+  hostname: cloud.zuiddrecht.nl
+  hostnameOverride: true
+  apps:
+    # Echte app-ids uit appinfo/info.xml, openregister eerst.
+    # Niet in deze demo: learniq, larpinq, zaakafhandelapp, humaniq, planninq.
+    # registration komt uit de Nextcloud app store (zonder pin, dus de laatste
+    # release): inwoners maken daarmee zelf een account aan.
+    # integriq staat er voorlopig niet in (Ruben, 16 oktober 2026): een van zijn
+    # externe synchronisaties loopt in cron tegen het geheugen aan. Hij komt terug
+    # met een pin-bump zodra die fix uit is.
+    enabled:
+      - openregister
+      - opencatalogi
+      - filinq
+      - thematiq
+      - launchpad
+      - stackiq
+      - dossiq
+      - pipelinq
+      - shillinq
+      - portaliq
+      - decidiq
+      - buildiq
+      - keepiq
+      - hermiq
+      - versioniq
+      - registration
+    # Elke Conduction-app gepind op zijn nieuwste beta die Nextcloud 35 draagt
+    # (stand 22 december 2026). Zonder beta of met een beta tot NC 34 de nieuwste
+    # unstable- of dev-release die 35 wel draagt: filinq, shillinq, decidiq,
+    # buildiq, hermiq, versioniq. portaliq beta.29, omdat beta.30 geen tarball
+    # heeft. Elke tarball gecontroleerd op de download-URL van de hook.
+    versions:
+      openregister: "2.2.0-beta.5"
+      opencatalogi: "2.1.66-beta.20261211151304"
+      filinq: "0.2.44-unstable.20261210093840"
+      thematiq: "1.3.0-beta.14"
+      launchpad: "1.2.0-beta.19"
+      stackiq: "0.3.0-beta.7"
+      dossiq: "0.5.0-beta.2"
+      pipelinq: "0.6.0-beta.11"
+      shillinq: "0.6.0-dev.20261221222502"
+      portaliq: "0.3.0-beta.29"
+      decidiq: "1.3.0-dev.20261221182410"
+      buildiq: "0.7.31-unstable.20261210093251"
+      keepiq: "0.4.0-beta.2"
+      hermiq: "0.2.44-unstable.20261209080823"
+      versioniq: "1.6.22-unstable.20261211081743"
+
+# Uitzondering op het dunne tenantbestand: overwrite.cli.url. Links die cron en
+# achtergrondtaken bouwen (mails, notificaties) moeten naar de werkplek wijzen.
+# Taal, locale en telefoonregio staan al voor de hele vloot in common.yaml.
+nextcloud:
+  configs:
+    zuiddrecht.config.php: |
+      <?php
+      $CONFIG = array (
+        'overwrite.cli.url' => 'https://cloud.zuiddrecht.nl',
+      );
+
+# Uitzondering op het dunne tenantbestand: de eerste start haalt 16 apps van
+# GitHub en draait hun migraties voordat php-fpm opkomt. De probe zit op de
+# nginx-container; met de prod-standaard (30 s + 30 x 10 s) gaat nginx in
+# CrashLoopBackOff en komt de tenant pas na de backoff online. De generale
+# repetitie van 15 oktober deed er 22 minuten over op een verse installatie.
+# 180 pogingen geeft 30 s + 1800 s, ruim 30 minuten, voor alleen deze tenant.
+startupProbe:
+  failureThreshold: 180
+
+# Uitzondering voor deze tenant (uit #158, op Roberts verzoek alleen hier in
+# plaats van in values/db/postgres.yaml, zodat geen andere Postgres herstart):
+# OpenRegister zoekt met één UNION over al zijn schematabellen, en elke tabel
+# plus index kost een lock in één transactie. Bij de generale repetitie van
+# 15 oktober (~1.329 tabellen) gaf de default 64 "out of shared memory".
+# Gemeten: 11.963 locks falen op 64 en slagen op 1024; shared_memory_size gaat
+# van 143MB naar 189MB, binnen de limiet van 512Mi.
+postgresql:
+  primary:
+    extendedConfiguration: |
+      max_locks_per_transaction = 1024
