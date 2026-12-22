@@ -33,6 +33,18 @@ dus beide Applications weg, terwijl het Nextcloud-Deployment én het
 frontend-Deployment + Ingress gewoon blijven draaien — **de frontend serveert
 verkeer door** tot iemand opruimt. Zie `React-base/docs/ADDING-TENANT.md`.
 
+**Een demo-tenant heeft een derde Application.** Zet het tenantbestand
+`tenant.components.demoReset.enabled: true`, dan maakt de ApplicationSet
+`nextcloud-tenant-demo-reset` ook `nc-$TENANT-demo-reset` (chart
+`charts/tenant-demo-reset`, de nachtelijke wis). Die ApplicationSet heeft
+bewust **geen** `preserveResourcesOnDeletion`: valt het bestand weg, dan haalt
+Argo de CronJobs, de rechten en de ConfigMap mee weg. Wat blijft, is de
+momentopname zelf: `/var/www/demo-reset` op de Nextcloud-PVC en de databases
+`<db>_demo_golden`, `_demo_incoming` en `_demo_previous` in de eigen Postgres.
+Die gaan mee met de PVC's en de namespace in de stappen hieronder; wie de
+namespace laat staan, ruimt ze op zoals `DEMO-RESET.md` ("Uitzetten en
+weghalen") beschrijft.
+
 ---
 
 ## Overzicht Stappen

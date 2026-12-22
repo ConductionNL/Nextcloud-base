@@ -322,6 +322,12 @@ SQL
 
 - **De ApplicationSet moet er komen.** `argo/` heeft geen `automated`; een mens
   synct `nextcloud-platform-bootstrap` na de merge.
+- **De ref.** De ApplicationSet leest de tenantbestanden van `release`, en de
+  chart volgt dezelfde ref als de tenant (`release-accept` voor accept, `HEAD`
+  voor wave 0). Een prod-tenant krijgt de reset dus pas als zowel de chart als
+  het blok in zijn tenantbestand naar `release` gepromoveerd zijn, en een
+  fix in de chart pas na de volgende promotie. Het blok aanzetten is een
+  platformwijziging (zie "Aanzetten"), dus dat gaat niet vanzelf.
 - **Het image `alpine/k8s:1.29.2`**, gepind op digest
   (`charts/tenant-demo-reset/values.yaml`), moet te pullen zijn. Het is
   hetzelfde image als de credential-refresh CronJob in cluster-infra. Een
