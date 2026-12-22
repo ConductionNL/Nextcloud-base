@@ -1,4 +1,4 @@
-### Toegevoegd: 2026-10-14 (nachtelijke demo-reset, uit tenzij aangezet)
+### Toegevoegd — 2026-10-14 (nachtelijke demo-reset, uit tenzij aangezet)
 
 Een openbare demo-tenant vult zich met wat bezoekers maken. Nieuwe opt-in
 component `tenant.components.demoReset` zet zo'n tenant elke nacht terug naar
