@@ -11,6 +11,11 @@ tenant:
       - opencatalogi
       - openconnector
       - openregister
+    # Pinned to the OpenRegister 2.1 line: opencatalogi 2.1.x calls the 2.1
+    # saveObject() signature, which OpenRegister 2.2 removed.
+    versions:
+      openregister: "2.1.47-beta.3"
+      opencatalogi: "2.1.66-rc.1"
   frontend:
     branding:
       organisationName: "Gemeente Ede test"
