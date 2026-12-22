@@ -1033,6 +1033,19 @@ check "exit 1" test "$RC" -eq 1
 check "geen enkele kubectl-aanroep" test ! -s "$FAKE_STATE/kubectl.log"
 finish
 
+start "script: een * in een lijst wordt geen bestandsnaam (set -f)"
+golden_ready
+: >"$FAKE_STATE/kubectl.log"
+mkdir -p "$WORK/cwd" && touch "$WORK/cwd/bin"
+(cd "$WORK/cwd" && SETS='*' run_script reset; echo "$RC" >"$WORK/rc")
+check "exit 1" test "$(cat "$WORK/rc")" -eq 1
+check "melding noemt de letterlijke *" grep -qF "voorbeeldset '*' heeft een ongeldige naam" "$WORK/out"
+check "geen enkele kubectl-aanroep" test ! -s "$FAKE_STATE/kubectl.log"
+(cd "$WORK/cwd" && LIMITAPPS='*' LIMITEXCEPT=inwoners run_script reset; echo "$RC" >"$WORK/rc")
+check "limitApps: exit 1" test "$(cat "$WORK/rc")" -eq 1
+check "limitApps: letterlijke *" grep -qF "app '*' in LIMIT_APPS is geen app-id" "$WORK/out"
+finish
+
 start "script: een tweede demo-reset-Job tegelijk stopt"
 golden_ready
 visitors_were_here

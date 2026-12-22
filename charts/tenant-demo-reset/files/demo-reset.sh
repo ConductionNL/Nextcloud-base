@@ -57,6 +57,10 @@
 # Requires: bash, kubectl, jq, curl (alpine/k8s heeft ze alle drie)
 
 set -euo pipefail
+# Geen glob-expansie: de lijsten (EXAMPLE_SETS, LIMIT_APPS, ...) worden op
+# spaties gesplitst, en een `*` zou anders bestandsnamen uit de cwd worden die
+# daarna door de naamcontrole komen.
+set -f
 
 MODE="${1:-}"
 case "${MODE}" in
