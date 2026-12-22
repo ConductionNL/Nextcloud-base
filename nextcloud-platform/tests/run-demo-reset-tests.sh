@@ -300,6 +300,8 @@ fi
 case "$*" in
     "status --output=json")
         up=false; [ -f "$S/needs-upgrade" ] && up=true
+        # Een upgrade die pas na het terugzetten opduikt (terwijl de marker staat).
+        [ -n "${FAKE_UPGRADE_DURING_RESET:-}" ] && [ -f "$FAKE_ROOT/var/www/demo-reset/reset-in-progress" ] && up=true
         mm=false; [ "$m" = 1 ] && mm=true
         v="${FAKE_NC_VERSION-32.0.13.1}"
         echo "{\"installed\":true,\"version\":\"$v\",\"versionstring\":\"${v%.*}\",\"maintenance\":$mm,\"needsDbUpgrade\":$up}" ;;
@@ -317,7 +319,7 @@ case "$*" in
         if [ -n "${FAKE_NO_GROUP_LIMIT:-}" ] && [[ "$*" == *" $FAKE_NO_GROUP_LIMIT" ]]; then
             echo "$FAKE_NO_GROUP_LIMIT can't be enabled for groups." >&2; exit 1
         fi ;;
-    "app:enable "*) ;;
+    "app:enable "*) rm -f "$S/needs-upgrade" ;;
     "upgrade") rm -f "$S/needs-upgrade" ;;
     "memcache:distributed:clear") ;;
     openregister:example-set:*)
@@ -389,7 +391,7 @@ new_tenant() {
     : >"$FAKE_STATE/kubectl.log"
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
-        FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY
+        FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY FAKE_UPGRADE_DURING_RESET
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -671,13 +673,49 @@ check "wachtwoord niet in een kubectl-aanroep" not grep -q 'geheim-demo-wachtwoo
 check "wachtwoord niet in de uitvoer" not grep -q 'geheim-demo-wachtwoord' "$WORK/out"
 finish
 
-start "script: nieuwere app-code krijgt occ upgrade vóór onderhoud uit"
+start "script: nieuwere app-code krijgt per app uit/aan vóór onderhoud uit, nooit occ upgrade"
 golden_ready
-touch "$FAKE_STATE/needs-upgrade"
+# Na de momentopname is dossiq gebumpt; de database van de momentopname heeft 0.4.53.
+echo '{"enabled":{"openregister":"2.1.41","dossiq":"0.4.54","spreed":"22.0.0"},"disabled":{"mail":"5.0.0"}}' >"$FAKE_STATE/apps.json"
 run_script reset
 check "exit 0" test "$RC" -eq 0
-check "upgrade in onderhoud" grep -q '^maint=1 upgrade$' "$FAKE_STATE/occ.log"
-check "upgrade vóór onderhoud uit" before "maint=1 upgrade" "maintenance:mode --off"
+check "dossiq uit in onderhoud" grep -q '^maint=1 app:disable dossiq$' "$FAKE_STATE/occ.log"
+check "dossiq aan in onderhoud" grep -q '^maint=1 app:enable dossiq$' "$FAKE_STATE/occ.log"
+check "uit vóór aan" before "app:disable dossiq" "app:enable dossiq"
+check "vóór onderhoud uit" before "maint=1 app:enable dossiq" "maintenance:mode --off"
+check "nooit occ upgrade" not grep -q ' upgrade$' "$FAKE_STATE/occ.log"
+check "andere apps niet aangeraakt" not grep -qE 'app:(en|dis)able (openregister|spreed)' "$FAKE_STATE/occ.log"
+finish
+
+start "script: een upgrade die het app-plan niet dekt, laat onderhoud aan en draait geen occ upgrade"
+golden_ready
+FAKE_UPGRADE_DURING_RESET=1 run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'nog een upgrade die het app-plan niet dekt' "$WORK/out"
+check "onderhoud blijft aan" maint_on_now
+check "BLIJFT AAN" grep -qF 'BLIJFT AAN' "$WORK/out"
+check "nooit occ upgrade" not grep -q ' upgrade$' "$FAKE_STATE/occ.log"
+finish
+
+start "script: een momentopname met een nieuwere app dan de code wist niets"
+golden_ready
+visitors_were_here
+echo '{"enabled":{"openregister":"2.1.41","dossiq":"0.4.52","spreed":"22.0.0"},"disabled":{}}' >"$FAKE_STATE/apps.json"
+run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'Een downgrade kan niet' "$WORK/out"
+check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+finish
+
+start "script: een live tenant die zelf op een upgrade wacht, wist niets"
+golden_ready
+visitors_were_here
+touch "$FAKE_STATE/needs-upgrade"
+run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'wacht zelf op een upgrade' "$WORK/out"
+check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
 finish
 
 start "script: een app die na de momentopname kwam, staat na de reset aan"

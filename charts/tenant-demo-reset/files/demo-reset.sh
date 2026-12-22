@@ -34,8 +34,8 @@
 #   custom_apps/  de app-code is van de install-hook, net als zijn state-bestand
 #                 data/.conduction-apps-state. Wat de live tenant aan apps anders
 #                 heeft dan de momentopname, zet de reset na het terugzetten
-#                 recht (app_plan). Een app die na de momentopname nieuwer is
-#                 geworden, krijgt na het terugzetten `occ upgrade`.
+#                 recht (app_plan), ook een app die na de momentopname nieuwer
+#                 werd: die gaat uit en aan, zoals de install-hook het doet.
 #                 Dat geldt alleen voor apps: draait de tenant een andere
 #                 Nextcloud-versie dan de momentopname, dan weigert de reset
 #                 (config.php houdt de nieuwe versie, de database is van de oude,
@@ -457,12 +457,31 @@ limit_apps_to_groups() {
 # recht, zodat de database weer bij de code en bij de hook-state past.
 #   enable   aan in de live tenant, niet in de momentopname
 #   disable  aan in de momentopname, niet meer in de live tenant
+#   upgrade  in allebei aan, live op een andere versie: de code is nieuwer dan
+#            de database van de momentopname. Uit en weer aan, zoals de
+#            install-hook het doet; app:enable draait dan de migraties van
+#            alleen die app. Nooit `occ upgrade`: die werkt ook elke ongepinde
+#            app-store-app bij die een update heeft.
+# De live tenant zelf mag niet op een upgrade wachten, anders zijn zijn
+# versies niet die van de code.
 app_plan() { # <manifest>
-  local live_apps
+  local live_apps app g l
+  jq -e '.needsDbUpgrade != true' >/dev/null <<<"${STATUS}" ||
+    die "de tenant wacht zelf op een upgrade (needsDbUpgrade). Laat die eerst afronden."
   live_apps="$(occ app:list --output=json)"
+  # Een momentopname die een app op een nieuwere versie heeft dan de code, kan
+  # niet terug: Nextcloud draait geen downgrade.
+  while IFS=$'\t' read -r app g l; do
+    [ -n "${app}" ] || continue
+    [ "$(printf '%s\n%s\n' "${g}" "${l}" | sort -V | tail -n1)" = "${l}" ] ||
+      die "app ${app} staat in de momentopname op ${g}, de code is ${l}. Een downgrade kan niet; neem een nieuwe momentopname."
+  done < <(jq -rn --argjson g "$(jq -c '.apps // {}' <<<"$1")" --argjson l "$(jq -c '.enabled // {}' <<<"${live_apps}")" '
+    $l | keys[] | . as $k | select(($g | has($k)) and (($g[$k] | tostring) != ($l[$k] | tostring)))
+    | [$k, ($g[$k] | tostring), ($l[$k] | tostring)] | @tsv')
   jq -cn --argjson g "$(jq -c '.apps // {}' <<<"$1")" --argjson l "$(jq -c '.enabled // {}' <<<"${live_apps}")" '
     {enable: [$l | keys[] | select(. as $k | $g | has($k) | not)],
-     disable: [$g | keys[] | select(. as $k | $l | has($k) | not)]}'
+     disable: [$g | keys[] | select(. as $k | $l | has($k) | not)],
+     upgrade: [$l | keys[] | . as $k | select(($g | has($k)) and (($g[$k] | tostring) != ($l[$k] | tostring)))]}'
 }
 
 check_app_plan() { # <plan>
@@ -480,6 +499,11 @@ apply_app_plan() { # <plan>
   done
   for app in $(jq -r '.enable // [] | .[]' <<<"$1"); do
     log "app ${app} kwam na de momentopname: aan"
+    occ app:enable "${app}" >/dev/null
+  done
+  for app in $(jq -r '.upgrade // [] | .[]' <<<"$1"); do
+    log "app ${app} is nieuwer dan de momentopname: uit en aan, dat draait zijn migraties"
+    occ app:disable "${app}" >/dev/null
     occ app:enable "${app}" >/dev/null
   done
 }
@@ -579,10 +603,10 @@ cp -a '${STORE}/golden/data/.' '${DATA}/'"
     log "PID 1 is geen php-fpm; lokale cache niet geleegd"
   fi
 
-  if occ status --output=json | jq -e '.needsDbUpgrade == true' >/dev/null; then
-    log "de app-code is nieuwer dan de momentopname: occ upgrade"
-    occ upgrade
-  fi
+  # Wil Nextcloud na het app-plan nog een upgrade, dan klopte het plan niet.
+  # Geen `occ upgrade` als vangnet: die werkt ongepinde app-store-apps bij.
+  occ status --output=json | jq -e '.needsDbUpgrade == false' >/dev/null ||
+    die "Nextcloud wil na het terugzetten nog een upgrade die het app-plan niet dekt. Neem een nieuwe momentopname (docs/DEMO-RESET.md)."
 
   maint_off
   # Gedeelde Redis: alleen de sleutels van deze instantie (prefix = instanceid +
