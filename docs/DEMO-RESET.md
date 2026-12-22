@@ -146,10 +146,14 @@ hij compleet is.
 ## Wat er 's nachts gebeurt
 
 1. Controles, voordat er iets verandert: precies één Nextcloud- en één
-   Postgres-pod, geen andere demo-reset-Job, een complete momentopname, dezelfde
+   Postgres-pod, allebei Ready, geen andere demo-reset-Job, geen
+   onderhoudsmodus van iemand anders, een complete momentopname, dezelfde
    instanceid, dezelfde Nextcloud-versie, database en map van hetzelfde
    moment, geen S3 primary storage.
-2. Onderhoudsmodus aan. Wachten tot een lopende `cron.php` klaar is.
+2. `/var/www/demo-reset/reset-in-progress` schrijven, onderhoudsmodus aan.
+   Wachten tot een lopende `cron.php` klaar is. Die marker zegt een volgende
+   run dat de onderhoudsmodus van een onderbroken reset is. Staat de tenant in
+   onderhoud zonder marker (een upgrade, een beheerder), dan stopt de reset.
 3. `nextcloud_demo_incoming` maken uit de gouden database.
 4. Vanaf hier is het onomkeerbaar. Live database wordt `..._previous`,
    incoming wordt live, previous gaat weg.

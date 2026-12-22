@@ -228,8 +228,9 @@ echo "$*" >>"$S/kubectl.log"
 if [ "$1" = "get" ]; then
     case "$*" in
         *"app.kubernetes.io/name=tenant-demo-reset"*) echo -n "${FAKE_OWN_PODS-demo-reset-job-x}" ;;
-        *"app.kubernetes.io/name=nextcloud,"*) echo -n "${FAKE_NC_PODS-nextcloud-abc}" ;;
-        *"app.kubernetes.io/name=postgresql,"*) echo -n "nextcloud-postgresql-0" ;;
+        *"app.kubernetes.io/name=nextcloud,"*)
+            for p in ${FAKE_NC_PODS-nextcloud-abc}; do printf '%s %s\n' "$p" "${FAKE_NC_READY-True}"; done ;;
+        *"app.kubernetes.io/name=postgresql,"*) printf 'nextcloud-postgresql-0 %s\n' "${FAKE_PG_READY-True}" ;;
         *"{.spec.containers[*].name}"*) echo -n "nextcloud nextcloud-nginx nextcloud-cron" ;;
         *) echo "nep-kubectl: onbekende get: $*" >&2; exit 1 ;;
     esac
@@ -379,7 +380,7 @@ new_tenant() {
     : >"$FAKE_STATE/kubectl.log"
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
-        FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION
+        FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -565,11 +566,60 @@ visitors_were_here
 mv "$FAKE_STATE/db/nextcloud" "$FAKE_STATE/db/nextcloud_demo_previous"
 mkdir "$FAKE_STATE/db/nextcloud_demo_incoming" && echo "demo" >"$FAKE_STATE/db/nextcloud_demo_incoming/content"
 touch "$FAKE_STATE/maintenance"
+cp "$FAKE_ROOT/var/www/demo-reset/golden/COMPLETE" "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
 run_script reset
 check "exit 0" test "$RC" -eq 0
 check "database terug" test "$(db nextcloud)" = "demo"
 check "geen previous/incoming over" test ! -d "$FAKE_STATE/db/nextcloud_demo_previous" -a ! -d "$FAKE_STATE/db/nextcloud_demo_incoming"
 check "onderhoud uit" not maint_on_now
+check "marker weg" test ! -e "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+finish
+
+start "script: onderhoudsmodus van iemand anders (geen marker) wist niets"
+golden_ready
+visitors_were_here
+touch "$FAKE_STATE/maintenance"
+run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'niet door een onderbroken demo-reset' "$WORK/out"
+check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "upload staat er nog" test -f "$(data bezoeker1/files/upload.pdf)"
+check "onderhoud blijft van de ander (aan)" maint_on_now
+check "nooit onderhoud uitgezet" not grep -q 'maintenance:mode --off' "$FAKE_STATE/occ.log"
+finish
+
+start "script: een Nextcloud-pod die Running maar niet Ready is, wist niets"
+golden_ready
+visitors_were_here
+FAKE_NC_READY=False run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'is niet Ready' "$WORK/out"
+check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+FAKE_PG_READY=False run_script reset
+check "postgres niet Ready: exit 1" test "$RC" -eq 1
+check "postgres niet Ready: melding" grep -qF 'postgres-pod nextcloud-postgresql-0 is niet Ready' "$WORK/out"
+finish
+
+start "script: een geslaagde reset laat geen marker achter, een fout vóór het wissen ook niet"
+golden_ready
+run_script reset
+check "exit 0" test "$RC" -eq 0
+check "geen marker na succes" test ! -e "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+FAKE_FAIL_SQL='^CREATE DATABASE "nextcloud_demo_incoming"' run_script reset
+check "fout: exit 1" test "$RC" -eq 1
+check "geen marker na een fout vóór het wissen" test ! -e "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+FAKE_FAIL_EXEC='cp -a' run_script reset
+check "fout na het wissen: marker blijft" test -s "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+finish
+
+start "script: golden weigert tijdens een onderbroken reset"
+golden_ready
+echo "x" >"$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+run_script golden
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'onderbroken demo-reset' "$WORK/out"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
 finish
 
 start "script: falende voorbeeldset laat de tenant op de momentopname, in de lucht"

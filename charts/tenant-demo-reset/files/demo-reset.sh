@@ -129,14 +129,18 @@ fi
 # Pods en exec
 # ---------------------------------------------------------------------------
 
+# Drukt "<naam> <Ready-status>" af. Running zegt niet genoeg: een pod is dat al
+# terwijl de entrypoint nog een `occ upgrade` of de install-hook draait.
 one_pod() {
-  local selector="$1" what="$2" names
-  local -a pods
-  names="$("${KUBECTL}" get pods -n "${NS}" -l "${selector}" \
-    --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}')"
-  read -r -a pods <<<"${names}"
+  local selector="$1" what="$2" out line
+  local -a pods=()
+  out="$("${KUBECTL}" get pods -n "${NS}" -l "${selector}" --field-selector=status.phase=Running \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}')"
+  while IFS= read -r line; do
+    [ -n "${line// /}" ] && pods+=("${line}")
+  done <<<"${out}"
   [ "${#pods[@]}" -eq 1 ] ||
-    die "verwacht precies één draaiende ${what}-pod in ${NS}, gevonden: ${#pods[@]} (${names:-geen})."
+    die "verwacht precies één draaiende ${what}-pod in ${NS}, gevonden: ${#pods[@]} (${pods[*]:-geen})."
   printf '%s' "${pods[0]}"
 }
 
@@ -199,7 +203,13 @@ drop_db() { # <naam>; een template moet eerst geen template meer zijn
 # ---------------------------------------------------------------------------
 
 MAINT_BY_US=0
+MARKER_BY_US=0
 DESTRUCTIVE=0
+
+# Staat er zolang een reset de onderhoudsmodus vasthoudt. Zo kan een volgende
+# run zijn eigen achtergebleven onderhoudsmodus onderscheiden van die van een
+# upgrade of een beheerder.
+readonly MARKER="${STORE}/reset-in-progress"
 
 maint_on() {
   occ maintenance:mode --on >/dev/null
@@ -244,6 +254,9 @@ on_exit() {
       log "fout vóór het wissen: onderhoudsmodus gaat weer uit, de tenant draait door zoals hij was" >&2
       maint_off || log "onderhoudsmodus uitzetten mislukte ook; zet hem met de hand uit" >&2
     fi
+    if [ "${DESTRUCTIVE}" -eq 0 ] && [ "${MARKER_BY_US}" -eq 1 ] && [ "${MAINT_BY_US}" -eq 0 ]; then
+      nc rm -f "${MARKER}" || true
+    fi
   fi
   exit "${rc}"
 }
@@ -261,9 +274,22 @@ read -r -a own_runs <<<"${OWN_RUNS}"
 [ "${#own_runs[@]}" -le 1 ] ||
   die "er loopt al een andere demo-reset-Job (${OWN_RUNS}). Er is niets veranderd."
 
-NC_POD="$(one_pod 'app.kubernetes.io/name=nextcloud,app.kubernetes.io/component=app' nextcloud)"
-PG_POD="$(one_pod 'app.kubernetes.io/name=postgresql,app.kubernetes.io/component=primary' postgresql)"
+NC_INFO="$(one_pod 'app.kubernetes.io/name=nextcloud,app.kubernetes.io/component=app' nextcloud)"
+PG_INFO="$(one_pod 'app.kubernetes.io/name=postgresql,app.kubernetes.io/component=primary' postgresql)"
+NC_POD="${NC_INFO%% *}"
+PG_POD="${PG_INFO%% *}"
 log "nextcloud-pod ${NC_POD}, postgres-pod ${PG_POD}"
+[ "${PG_INFO##* }" = "True" ] || die "postgres-pod ${PG_POD} is niet Ready."
+
+IN_PROGRESS="$(nc cat "${MARKER}" 2>/dev/null || true)"
+if [ "${MODE}" = "golden" ] && [ -n "${IN_PROGRESS}" ]; then
+  die "er staat een onderbroken demo-reset (${MARKER}). Maak die eerst af met een reset-Job. Er is niets veranderd."
+fi
+# Niet Ready mag alleen als een vorige reset hier halverwege stopte: dan kan
+# status.php falen en is de pod daarom niet Ready.
+if [ "${NC_INFO##* }" != "True" ] && [ -z "${IN_PROGRESS}" ]; then
+  die "nextcloud-pod ${NC_POD} is niet Ready (draait de entrypoint nog een upgrade of de install-hook?)."
+fi
 
 LIVE_DB="$(pg printenv POSTGRES_DATABASE || true)"
 DB_OWNER="$(pg printenv POSTGRES_USER || true)"
@@ -429,8 +455,16 @@ reset_to_golden() {
   log "momentopname ${golden_id} terugzetten"
 
   if jq -e '.maintenance == true' >/dev/null <<<"${STATUS}"; then
-    log "de tenant stond al in onderhoudsmodus (vorige run gefaald?); doorgaan, en hij gaat aan het eind uit"
+    # Alleen een eigen, onderbroken run mag hier doorgaan. Onderhoudsmodus van
+    # een upgrade of een beheerder is van iemand anders.
+    [ -n "${IN_PROGRESS}" ] ||
+      die "de tenant staat in onderhoudsmodus, maar niet door een onderbroken demo-reset (${MARKER} ontbreekt). Is iemand anders bezig?"
+    [ "${IN_PROGRESS}" = "${golden_id}" ] ||
+      die "${MARKER} hoort bij momentopname '${IN_PROGRESS}', niet bij ${golden_id}."
+    log "de tenant stond al in onderhoudsmodus door een onderbroken reset; doorgaan, en hij gaat aan het eind uit"
   else
+    nc sh -c "echo '${golden_id}' > '${MARKER}'"
+    MARKER_BY_US=1
     maint_on
   fi
   wait_for_cron
@@ -479,6 +513,7 @@ cp -a '${STORE}/golden/data/.' '${DATA}/'"
   # app-versies), nooit FLUSHALL. Moet NA maintenance:mode --off, want in
   # onderhoudsmodus rekent Nextcloud met een andere prefix.
   occ memcache:distributed:clear >/dev/null
+  nc rm -f "${MARKER}"
   DESTRUCTIVE=0
   log "tenant staat op momentopname ${golden_id}"
 
