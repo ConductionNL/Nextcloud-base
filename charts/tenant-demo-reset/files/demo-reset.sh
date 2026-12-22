@@ -181,9 +181,11 @@ pg() { interruptible "${KUBECTL}" exec -n "${NS}" "${PG_POD}" -c postgresql -- "
 # Eén SQL-statement als de postgres-superuser, via 127.0.0.1 in de pod zelf.
 # Het wachtwoord leest de pod uit zijn eigen secret-bestand (Bitnami
 # usePasswordFiles) of env; het komt nooit in deze Job.
-sql() {
+sql() { sql_in postgres "$1"; }
+
+sql_in() { # <database> <statement>
   # shellcheck disable=SC2016 # $-variabelen horen in de Postgres-pod uitgewerkt te worden
-  pg sh -c 'PGPASSWORD="${POSTGRES_POSTGRES_PASSWORD:-$(cat "${POSTGRES_POSTGRES_PASSWORD_FILE}")}" exec psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -At -c "$1"' sql "$1"
+  pg sh -c 'PGPASSWORD="${POSTGRES_POSTGRES_PASSWORD:-$(cat "${POSTGRES_POSTGRES_PASSWORD_FILE}")}" exec psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "$1" -At -c "$2"' sql "$1" "$2"
 }
 
 db_exists() { [ "$(sql "SELECT 1 FROM pg_database WHERE datname = '$1'")" = "1" ]; }
@@ -412,13 +414,47 @@ fi
 # golden: neem de momentopname
 # ---------------------------------------------------------------------------
 
+# De momentopname komt elke nacht terug, dus ook wat erin zit aan toegang. Een
+# permanent app-wachtwoord of een OAuth2-client overleeft dan elke opruiming
+# van de live tenant. Weigeren: trek ze eerst in. De beheerders gaan in het
+# manifest, zodat elke reset ze in de log zet.
+table_prefix() {
+  local p
+  p="$(occ config:system:get dbtableprefix 2>/dev/null || true)"
+  p="${p:-oc_}"
+  [[ "${p}" =~ ^[a-z0-9_]{0,16}$ ]] || die "dbtableprefix '${p}' is geen gewone naam."
+  printf '%s' "${p}"
+}
+
+check_golden_credentials() {
+  local p n
+  p="$(table_prefix)"
+  n="$(sql_in "${LIVE_DB}" "SELECT count(*) FROM ${p}authtoken WHERE type = 1")"
+  [ "${n}" = "0" ] ||
+    die "de tenant heeft ${n} permanente app-wachtwoorden (${p}authtoken, type 1). Die kwamen elke nacht terug. Trek ze in en neem dan de momentopname (docs/DEMO-RESET.md, Na een incident). Er is niets veranderd."
+  if [ "$(sql_in "${LIVE_DB}" "SELECT to_regclass('${p}oauth2_clients') IS NOT NULL")" = "t" ]; then
+    n="$(sql_in "${LIVE_DB}" "SELECT count(*) FROM ${p}oauth2_clients")"
+    [ "${n}" = "0" ] ||
+      die "de tenant heeft ${n} OAuth2-clients (${p}oauth2_clients). Die kwamen elke nacht terug. Haal ze weg en neem dan de momentopname. Er is niets veranderd."
+  fi
+}
+
+golden_admins() {
+  local p
+  p="$(table_prefix)"
+  sql_in "${LIVE_DB}" "SELECT coalesce(string_agg(uid, ',' ORDER BY uid), '') FROM ${p}group_user WHERE gid = 'admin'"
+}
+
 take_golden() {
   jq -e '.maintenance == false' >/dev/null <<<"${STATUS}" ||
     die "de tenant staat al in onderhoudsmodus. Is iemand anders bezig? Er is niets veranderd."
 
-  local apps id
+  local apps id admins
   apps="$(occ app:list --output=json)"
   id="$(date -u +%Y%m%dT%H%M%SZ)"
+  check_golden_credentials
+  admins="$(golden_admins)"
+  log "beheerders in deze momentopname: ${admins:-geen}"
 
   # Tijdens het nemen staan er drie kopieën: live, de vorige momentopname en
   # incoming. De vorige gaat pas weg als incoming compleet is.
@@ -442,9 +478,10 @@ tar -cf - --exclude=./nextcloud.log --exclude='./nextcloud.log.*' --exclude=./au
   maint_off
 
   jq -n --arg id "${id}" --arg instanceid "${INSTANCEID}" --arg tenant "${TENANT_NAME}" \
-    --arg database "${LIVE_DB}" --argjson status "${STATUS}" --argjson apps "${apps}" \
+    --arg database "${LIVE_DB}" --argjson status "${STATUS}" --argjson apps "${apps}" --arg admins "${admins}" \
     '{id: $id, tenant: $tenant, instanceid: $instanceid, database: $database,
-      nextcloud: $status.versionstring, version: $status.version, apps: $apps.enabled}' |
+      nextcloud: $status.versionstring, version: $status.version, apps: $apps.enabled,
+      admins: ($admins | split(",") | map(select(. != "")))}' |
     nc_in sh -c "cat > '${STORE}/incoming/manifest.json'"
 
   # Wisselen. Eerst de oude momentopname ongeldig maken, dan pas de database en
@@ -658,7 +695,7 @@ reset_to_golden() {
   need_space "de database uit de momentopname" "$(db_size_kb "${GOLDEN_DB}")" "$(pg_free_kb)"
   need_space "de datamap uit de momentopname" "$(nc du -sk "${STORE}/golden/data" | cut -f1)" \
     "$(($(free_kb nc /var/www) + ${live_kb:-0}))"
-  log "momentopname ${golden_id} terugzetten"
+  log "momentopname ${golden_id} terugzetten; beheerders erin: $(jq -r '(.admins // []) | join(",") | if . == "" then "geen (of onbekend)" else . end' <<<"${manifest}")"
 
   if [ "${RECOVERY}" -eq 1 ]; then
     log "herstel: onderhoudsmodus blijft zoals hij is tot de database terug is"

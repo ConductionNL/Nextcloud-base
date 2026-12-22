@@ -215,6 +215,37 @@ en datamap. Een demo-tenant past daar ruim in.
 De Job herhaalt zichzelf niet (`backoffLimit: 0`). Een tweede poging direct na
 een fout raakt meestal dezelfde fout.
 
+## Na een incident
+
+De momentopname is een herstelpunt dat elke nacht terugkomt. Alles wat erin
+zat toen `demo-reset-golden` liep (een beheerdersaccount, een app-wachtwoord,
+een OAuth2-client, een gewijzigde appconfig, een bestand in de datamap) staat
+de volgende ochtend weer klaar. Opruimen in de live tenant helpt dus niet; de
+reset zet het terug. En de reset gooit de database van gisteren direct na de
+wissel weg, dus voor onderzoek is er hooguit een dag database.
+
+Dit is ook geen beveiligingsreset: `config/` en `custom_apps/` gaan niet terug
+(zie "Wat niet wordt teruggezet").
+
+1. **Direct stilzetten**, nog vóór de volgende nacht:
+
+   ```bash
+   kubectl patch cronjob -n "$NS" demo-reset -p '{"spec":{"suspend":true}}'
+   ```
+
+   Zet daarna ook `paused: true` in het tenantbestand, anders zet Argo de
+   suspend bij de volgende sync terug.
+2. **Bewaar wat je nodig hebt** voor onderzoek: een dump van de live database
+   en de logs, voordat iemand iets terugzet.
+3. **Gooi de momentopname weg**: de map `/var/www/demo-reset/golden` en de
+   database `<db>_demo_golden` (zie "Uitzetten en weghalen" voor de commando's).
+4. **Neem een nieuwe** vanuit een stand waarvan je weet dat hij schoon is.
+
+De golden-Job helpt daarbij: hij weigert een tenant met permanente
+app-wachtwoorden (`oc_authtoken`, type 1) of OAuth2-clients, en schrijft de
+leden van de groep `admin` in `manifest.json`. Elke reset zet die lijst in zijn
+log, zodat een beheerder die er niet hoort meteen opvalt.
+
 ## Uitzetten en weghalen
 
 Stilzetten: `paused: true` in het tenantbestand. De CronJob staat dan stil en de

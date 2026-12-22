@@ -328,6 +328,7 @@ case "$*" in
         v="${FAKE_NC_VERSION-32.0.13.1}"
         echo "{\"installed\":true,\"version\":\"$v\",\"versionstring\":\"${v%.*}\",\"maintenance\":$mm,\"needsDbUpgrade\":$up}" ;;
     "config:system:get instanceid") echo "${FAKE_INSTANCEID-oc1234}" ;;
+    "config:system:get dbtableprefix") echo "oc_" ;;
     "config:system:get objectstore") [ -n "${FAKE_OBJECTSTORE:-}" ] && { echo S3; exit 0; }; exit 1 ;;
     "maintenance:mode --on") touch "$S/maintenance" ;;
     "maintenance:mode --off") rm -f "$S/maintenance" ;;
@@ -386,6 +387,14 @@ elif [[ "$q" =~ ^SELECT\ pg_database_size\(\'([a-z_]+)\'\)$ ]]; then
     echo "${FAKE_DB_BYTES-8388608}"
 elif [ "$q" = "SHOW data_directory" ]; then
     echo /bitnami/postgresql/data
+elif [ "$q" = "SELECT count(*) FROM oc_authtoken WHERE type = 1" ]; then
+    echo "${FAKE_APP_PASSWORDS-0}"
+elif [ "$q" = "SELECT to_regclass('oc_oauth2_clients') IS NOT NULL" ]; then
+    echo t
+elif [ "$q" = "SELECT count(*) FROM oc_oauth2_clients" ]; then
+    echo "${FAKE_OAUTH_CLIENTS-0}"
+elif [[ "$q" == *"FROM oc_group_user WHERE gid = 'admin'" ]]; then
+    echo "admin,sanne"
 else
     echo "fake-sql: onbekend: $q" >&2; exit 1
 fi
@@ -419,7 +428,7 @@ new_tenant() {
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
         FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY FAKE_UPGRADE_DURING_RESET \
-        FAKE_SLEEP_EXEC FAKE_DF_KB FAKE_PG_DF_KB FAKE_DB_BYTES
+        FAKE_SLEEP_EXEC FAKE_DF_KB FAKE_PG_DF_KB FAKE_DB_BYTES FAKE_APP_PASSWORDS FAKE_OAUTH_CLIENTS
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -544,6 +553,29 @@ head -c 400000 /dev/zero >"$FAKE_ROOT/var/www/demo-reset/golden/data/sanne/files
 FAKE_DF_KB=0 FAKE_DB_BYTES=1 run_script reset
 check "datamap: exit 1" test "$RC" -eq 1
 check "datamap: melding" grep -qF 'te weinig ruimte voor de datamap uit de momentopname' "$WORK/out"
+finish
+
+start "script: golden weigert een tenant met permanente app-wachtwoorden of OAuth2-clients"
+new_tenant
+FAKE_APP_PASSWORDS=2 run_script golden
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF '2 permanente app-wachtwoorden' "$WORK/out"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+check "geen gouden database" test ! -d "$FAKE_STATE/db/nextcloud_demo_golden"
+new_tenant
+FAKE_OAUTH_CLIENTS=1 run_script golden
+check "oauth2: exit 1" test "$RC" -eq 1
+check "oauth2: melding" grep -qF '1 OAuth2-clients' "$WORK/out"
+check "oauth2: nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+finish
+
+start "script: de beheerders staan in het manifest en in de log van elke reset"
+golden_ready
+check "manifest admins" test "$(jq -c .admins "$FAKE_ROOT/var/www/demo-reset/golden/manifest.json")" = '["admin","sanne"]'
+check "credential-check in de tenant-database" grep -qF 'oc_authtoken WHERE type = 1' "$FAKE_STATE/sql.log"
+run_script reset
+check "exit 0" test "$RC" -eq 0
+check "reset logt de beheerders" grep -qF 'beheerders erin: admin,sanne' "$WORK/out"
 finish
 
 start "script: golden weigert als de tenant al in onderhoud staat"
