@@ -34,6 +34,10 @@
 #   custom_apps/  de app-code is van de install-hook, net als zijn state-bestand
 #                 data/.conduction-apps-state. Een app die na de momentopname
 #                 nieuwer is geworden, krijgt na het terugzetten `occ upgrade`.
+#                 Dat geldt alleen voor apps: draait de tenant een andere
+#                 Nextcloud-versie dan de momentopname, dan weigert de reset
+#                 (config.php houdt de nieuwe versie, de database is van de oude,
+#                 en dan draait Nextcloud de core-migraties niet).
 #   logs          nextcloud.log*, audit.log en conduction-apps.log blijven staan.
 #
 # Gedrag bij falen:
@@ -314,7 +318,7 @@ tar -cf - --exclude=./nextcloud.log --exclude='./nextcloud.log.*' --exclude=./au
   jq -n --arg id "${id}" --arg instanceid "${INSTANCEID}" --arg tenant "${TENANT_NAME}" \
     --arg database "${LIVE_DB}" --argjson status "${STATUS}" --argjson apps "${apps}" \
     '{id: $id, tenant: $tenant, instanceid: $instanceid, database: $database,
-      nextcloud: $status.versionstring, apps: $apps.enabled}' |
+      nextcloud: $status.versionstring, version: $status.version, apps: $apps.enabled}' |
     nc_in sh -c "cat > '${STORE}/incoming/manifest.json'"
 
   # Wisselen. Eerst de oude momentopname ongeldig maken, dan pas de database en
@@ -405,6 +409,19 @@ reset_to_golden() {
     die "manifest.json hoort niet bij COMPLETE (${golden_id}). Er is niets gewist."
   [ "$(jq -r .instanceid <<<"${manifest}")" = "${INSTANCEID}" ] ||
     die "de momentopname is van een andere instantie (instanceid verschilt). Er is niets gewist."
+  # config/ gaat niet terug, dus config.php houdt de versie van de draaiende
+  # core. Een database van een oudere core zou dan zonder core-migraties en
+  # repair-stappen draaien: occ status meldt geen upgrade, want die vergelijkt
+  # de code met config.php, niet met de database.
+  local golden_version live_version
+  golden_version="$(jq -r '.version // .nextcloud // ""' <<<"${manifest}")"
+  if jq -e 'has("version")' >/dev/null <<<"${manifest}"; then
+    live_version="$(jq -r '.version // ""' <<<"${STATUS}")"
+  else
+    live_version="$(jq -r '.versionstring // ""' <<<"${STATUS}")"
+  fi
+  [ -n "${golden_version}" ] && [ "${golden_version}" = "${live_version}" ] ||
+    die "de momentopname is van Nextcloud ${golden_version:-onbekend}, de tenant draait ${live_version:-onbekend}. Neem een nieuwe momentopname (docs/DEMO-RESET.md). Er is niets gewist."
   db_exists "${GOLDEN_DB}" || die "database ${GOLDEN_DB} ontbreekt. Er is niets gewist."
   golden_comment="$(sql "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '${GOLDEN_DB}'")"
   [ "${golden_comment}" = "demo-reset ${golden_id}" ] ||

@@ -295,7 +295,8 @@ case "$*" in
     "status --output=json")
         up=false; [ -f "$S/needs-upgrade" ] && up=true
         mm=false; [ "$m" = 1 ] && mm=true
-        echo "{\"installed\":true,\"version\":\"32.0.13.1\",\"versionstring\":\"32.0.13\",\"maintenance\":$mm,\"needsDbUpgrade\":$up}" ;;
+        v="${FAKE_NC_VERSION-32.0.13.1}"
+        echo "{\"installed\":true,\"version\":\"$v\",\"versionstring\":\"${v%.*}\",\"maintenance\":$mm,\"needsDbUpgrade\":$up}" ;;
     "config:system:get instanceid") echo "${FAKE_INSTANCEID-oc1234}" ;;
     "config:system:get objectstore") [ -n "${FAKE_OBJECTSTORE:-}" ] && { echo S3; exit 0; }; exit 1 ;;
     "maintenance:mode --on") touch "$S/maintenance" ;;
@@ -378,7 +379,7 @@ new_tenant() {
     : >"$FAKE_STATE/kubectl.log"
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
-        FAKE_GROUPS FAKE_NO_GROUP_LIMIT
+        FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -495,6 +496,19 @@ FAKE_INSTANCEID=ocANDERS run_script reset
 check "exit 1" test "$RC" -eq 1
 check "melding" grep -qF 'andere instantie' "$WORK/out"
 check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+finish
+
+start "script: momentopname van een andere Nextcloud-versie wordt geweigerd"
+golden_ready
+visitors_were_here
+check "manifest bewaart de volledige versie" test "$(jq -r .version "$FAKE_ROOT/var/www/demo-reset/golden/manifest.json")" = "32.0.13.1"
+FAKE_NC_VERSION=32.0.15.0 run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'de momentopname is van Nextcloud 32.0.13.1, de tenant draait 32.0.15.0' "$WORK/out"
+check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "upload staat er nog" test -f "$(data bezoeker1/files/upload.pdf)"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+check "onderhoud uit" not maint_on_now
 finish
 
 start "script: database en map van verschillende momenten worden geweigerd"

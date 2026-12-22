@@ -52,7 +52,7 @@ codeboom die de image bij een upgrade met rsync overschrijft.
 | Wat | Waarom |
 |---|---|
 | `config/` | instanceid, passwordsalt en secret blijven van de draaiende tenant. De reset weigert een momentopname met een andere instanceid. |
-| `custom_apps/` en `data/.conduction-apps-state` | Die zijn van de install-hook. Is een app na de momentopname nieuwer, dan volgt `occ upgrade`. |
+| `custom_apps/` en `data/.conduction-apps-state` | Die zijn van de install-hook. Is een app na de momentopname nieuwer, dan volgt `occ upgrade`. Dat geldt alleen voor apps. Draait de tenant een andere Nextcloud-versie dan de momentopname, dan weigert de reset voordat er iets gewist is: neem dan een nieuwe momentopname. |
 | `nextcloud.log*`, `audit.log`, `conduction-apps.log` | Logs horen bij de draaiende tenant, niet bij de demo-stand. |
 
 ### Redis
@@ -147,7 +147,8 @@ hij compleet is.
 
 1. Controles, voordat er iets verandert: precies één Nextcloud- en één
    Postgres-pod, geen andere demo-reset-Job, een complete momentopname, dezelfde
-   instanceid, database en map van hetzelfde moment, geen S3 primary storage.
+   instanceid, dezelfde Nextcloud-versie, database en map van hetzelfde
+   moment, geen S3 primary storage.
 2. Onderhoudsmodus aan. Wachten tot een lopende `cron.php` klaar is.
 3. `nextcloud_demo_incoming` maken uit de gouden database.
 4. Vanaf hier is het onomkeerbaar. Live database wordt `..._previous`,
