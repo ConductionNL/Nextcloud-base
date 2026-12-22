@@ -780,6 +780,8 @@ FAKE_INSTANCEID=ocANDERS run_script reset
 check "exit 1" test "$RC" -eq 1
 check "melding" grep -qF 'andere instantie' "$WORK/out"
 check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "upload staat er nog" test -f "$(data bezoeker1/files/upload.pdf)"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
 finish
 
 start "script: momentopname van een andere Nextcloud-versie wordt geweigerd"
@@ -803,6 +805,8 @@ run_script reset
 check "exit 1" test "$RC" -eq 1
 check "melding" grep -qF 'hoort niet bij momentopname' "$WORK/out"
 check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "upload staat er nog" test -f "$(data bezoeker1/files/upload.pdf)"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
 finish
 
 start "script: S3 primary objectstore stopt alles"
