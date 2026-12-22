@@ -233,6 +233,25 @@ helm template t "$CHART" -n demo-accept -f "$WORK/v2.yaml" >"$WORK/v2.manifests.
 check "chart rendert met deze values" kubeconform -strict "$WORK/v2.manifests.yaml" >/dev/null
 finish
 
+start "appset: een waarde met aanhalingsteken en regeleinde blijft één string"
+cat >"$WORK/t3.yaml" <<'EOF'
+tenant:
+  name: demo-accept
+  environment: accept
+  components:
+    demoReset:
+      enabled: true
+      confirmWipe: "demo-accept\"\nimage:\n  repository: evil/image"
+      schedule: "1 2 * * *\"\nimage: evil"
+EOF
+render_appset_values "$WORK/t3.yaml" >"$WORK/v3.yaml"
+check "geldige YAML" yq '.' "$WORK/v3.yaml" >/dev/null
+check "geen image-sleutel erbij" test "$(yq 'has("image")' "$WORK/v3.yaml")" = "false"
+check "confirmWipe is de letterlijke string" test "$(yq -o=json -I=0 '.demoReset.confirmWipe' "$WORK/v3.yaml")" = '"demo-accept\"\nimage:\n  repository: evil/image"'
+check "geen ongeëscapete \$dr-scalar in het blok" not grep -nE '\{\{[^}]*\$dr\.[a-zA-Z]+[^|}]*\}\}' "$APPSET"
+check "geen scalar tussen aanhalingstekens" not grep -nE ': "\{\{' <(yq -r '.spec.template.spec.source.helm.values' "$APPSET")
+finish
+
 start "appset: selector matcht alleen enabled true"
 check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0].key' "$APPSET")" = "tenant.components.demoReset.enabled"
 check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET")" = '["true"]'

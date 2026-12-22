@@ -72,6 +72,12 @@ spec:
           releaseName: "nextcloud-demo-reset"
           # De host-afleiding is dezelfde als in nextcloud-tenants en
           # nextcloud-tenant-routes; wijzigt die, dan moet deze mee.
+          #
+          # Elke waarde uit het tenantbestand gaat door toJson: een JSON-string
+          # is een geldige YAML-scalar, dus een aanhalingsteken of regeleinde
+          # in een waarde kan geen eigen sleutel (bv. image:) toevoegen. De
+          # generator leest `release` zonder render-time check; de regexen van
+          # validate-values.sh zijn dan niet de enige muur.
           values: |
             {{- $name := .tenant.name -}}
             {{- $suffix := regexFind "(accept|test|prod)$" $name -}}
@@ -86,17 +92,17 @@ spec:
             {{- $host := default $computedHost .tenant.hostname -}}
             {{- $dr := .tenant.components.demoReset }}
             tenant:
-              name: "{{ $name }}"
-              host: "{{ $host }}"
+              name: {{ $name | toJson }}
+              host: {{ $host | toJson }}
             demoReset:
               enabled: true
-              confirmWipe: "{{ default "" $dr.confirmWipe }}"
-              schedule: "{{ default "30 1 * * *" $dr.schedule }}"
-              paused: {{ default false $dr.paused }}
+              confirmWipe: {{ default "" $dr.confirmWipe | toJson }}
+              schedule: {{ default "30 1 * * *" $dr.schedule | toJson }}
+              paused: {{ default false $dr.paused | toJson }}
               exampleSets: {{ default (list) $dr.exampleSets | toJson }}
-              exampleSetMode: "{{ default "install" $dr.exampleSetMode }}"
-              exampleSetPasswordSecret: "{{ default "" $dr.exampleSetPasswordSecret }}"
-              {{- $la := default (dict) $dr.limitApps }}
+              exampleSetMode: {{ default "install" $dr.exampleSetMode | toJson }}
+              exampleSetPasswordSecret: {{ default "" $dr.exampleSetPasswordSecret | toJson }}
+              {{- $la := $dr.limitApps | default (dict) }}
               limitApps:
                 apps: {{ default (list) $la.apps | toJson }}
                 exceptGroups: {{ default (list) $la.exceptGroups | toJson }}
