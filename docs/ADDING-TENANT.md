@@ -426,6 +426,7 @@ matching label is on the PR**:
 |---|---|
 | tenant-only diff | `change/tenant-additive` |
 | platform or mixed diff | `change/platform` |
+| tenant diff that turns on, or changes while on, `tenant.components.demoReset` | `change/platform` |
 
 That workflow only *reads* `github.event.pull_request.labels`; it never adds one.
 The automation lives in the portal (`webgui/server.py`, `TENANT_PR_LABEL`), so:

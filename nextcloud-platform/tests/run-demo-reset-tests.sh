@@ -264,6 +264,39 @@ check "resources-finalizer in het template" test \
 finish
 
 # ---------------------------------------------------------------------------
+# Deel 2b: classify-change.sh. Een tenantbestand dat de reset aanzet, is een
+# platformwijziging en wordt niet automatisch gepromoveerd.
+# ---------------------------------------------------------------------------
+
+classify() { # <repo> <base> <head> -> classification
+    (cd "$1" && bash nextcloud-platform/scripts/classify-change.sh "$2" "$3" | sed -n 's/^classification=//p')
+}
+CR="$WORK/classify-repo"
+mkdir -p "$CR/nextcloud-platform/scripts" "$CR/nextcloud-platform/values/tenants"
+cp "$REPO_ROOT/nextcloud-platform/scripts/classify-change.sh" "$CR/nextcloud-platform/scripts/"
+TF="$CR/nextcloud-platform/values/tenants/tenant-zuiddrecht-prod.yaml"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n' >"$TF"
+git -C "$CR" init -q && git -C "$CR" -c user.name=t -c user.email=t@t add -A && git -C "$CR" -c user.name=t -c user.email=t@t commit -qm base
+c_base="$(git -C "$CR" rev-parse HEAD)"
+commit_tf() { git -C "$CR" -c user.name=t -c user.email=t@t commit -qam "$1" && git -C "$CR" rev-parse HEAD; }
+
+start "classify-change: demoReset aanzetten is platform, andere tenantwijziging niet"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n' >"$TF"
+c_other="$(commit_tf other)"
+check "gewone tenantwijziging blijft tenant-additive" test "$(classify "$CR" "$c_base" "$c_other")" = "tenant-additive"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoReset:\n      enabled: true\n      confirmWipe: zuiddrecht-prod\n' >"$TF"
+c_on="$(commit_tf on)"
+check "demoReset aanzetten is platform" test "$(classify "$CR" "$c_other" "$c_on")" = "platform"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoReset:\n      enabled: True\n      confirmWipe: zuiddrecht-prod\n      paused: true\n' >"$TF"
+c_change="$(commit_tf change)"
+check "wijzigen terwijl hij aan staat (ook True) is platform" test "$(classify "$CR" "$c_on" "$c_change")" = "platform"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoReset:\n      enabled: false\n' >"$TF"
+c_off="$(commit_tf off)"
+check "uitzetten blijft tenant-additive" test "$(classify "$CR" "$c_change" "$c_off")" = "tenant-additive"
+check "melding noemt het bestand" grep -qF 'tenant-zuiddrecht-prod.yaml' <(cd "$CR" && bash nextcloud-platform/scripts/classify-change.sh "$c_other" "$c_on")
+finish
+
+# ---------------------------------------------------------------------------
 # Deel 3: het script tegen een nep-kubectl
 # ---------------------------------------------------------------------------
 

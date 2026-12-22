@@ -94,6 +94,12 @@ tenant:
 | `limitApps.apps` | nee | leeg | Apps die na de sets alleen aan staan voor alle groepen behalve `limitApps.exceptGroups`. Vraagt `exceptGroups`. |
 | `limitApps.exceptGroups` | als `limitApps.apps` gezet is | leeg | Groepen die de apps níet krijgen, bv. `inwoners`. |
 
+Een PR die dit blok aanzet, of wijzigt terwijl het aan staat, is een
+platformwijziging, ook als hij alleen het tenantbestand raakt.
+`classify-change.sh` zegt dan `platform`: label `change/platform`, merge in het
+venster, geen automatische promotie naar `release`. Uitzetten (`enabled: false`
+of het blok weg) blijft tenant-additief, zodat stoppen snel kan.
+
 De validator weigert: een onbekende sleutel, `enabled` als tekst, een andere
 `confirmWipe`, `dbType` anders dan postgres, `tenant.canary: true` (S3), een
 ongeldig schema, sets zonder openregister, en `limitApps.apps` zonder
