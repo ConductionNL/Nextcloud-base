@@ -29,7 +29,7 @@ De chart levert vijf dingen:
 |---|---|
 | ServiceAccount, Role, RoleBinding `demo-reset` | Pods vinden en er een commando in starten (`pods` get/list, `pods/exec`). Niets anders, niets buiten de namespace. |
 | ConfigMap `demo-reset-script` | Het script, `charts/tenant-demo-reset/files/demo-reset.sh`. |
-| CronJob `demo-reset` | De nachtelijke reset. Standaard 04:15 Europe/Amsterdam. |
+| CronJob `demo-reset` | De nachtelijke reset. Standaard 01:30 Europe/Amsterdam: in winter en zomer vóór het onderhoudsvenster van Nextcloud (03:00 tot 07:00 UTC). |
 | CronJob `demo-reset-golden` | De momentopname. Draait nooit vanzelf; een mens vuurt hem af. |
 
 De Job doet alles via `kubectl exec` in de pods die er al staan. occ draait in
@@ -86,7 +86,7 @@ tenant:
 |---|---|---|---|
 | `enabled` | ja | | `true` of `false`, zonder aanhalingstekens. `false` (of het blok weg) haalt de CronJobs weg. |
 | `confirmWipe` | als `enabled: true` | | Letterlijk `tenant.name`. |
-| `schedule` | nee | `15 4 * * *` | Cron met vijf velden, in Europe/Amsterdam. |
+| `schedule` | nee | `30 1 * * *` | Cron met vijf velden, in Europe/Amsterdam. |
 | `paused` | nee | `false` | `true` zet de nachtelijke CronJob stil. |
 | `exampleSets` | nee | leeg | Sets voor `occ openregister:example-set:install`. Vraagt `openregister` in `apps.enabled`. |
 | `exampleSetMode` | nee | `install` | `install` of `reinstall` (eerst `example-set:remove`). |

@@ -91,7 +91,7 @@ spec:
             demoReset:
               enabled: true
               confirmWipe: "{{ default "" $dr.confirmWipe }}"
-              schedule: "{{ default "15 4 * * *" $dr.schedule }}"
+              schedule: "{{ default "30 1 * * *" $dr.schedule }}"
               paused: {{ default false $dr.paused }}
               exampleSets: {{ default (list) $dr.exampleSets | toJson }}
               exampleSetMode: "{{ default "install" $dr.exampleSetMode }}"

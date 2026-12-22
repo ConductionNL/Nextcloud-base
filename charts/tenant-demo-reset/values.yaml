@@ -16,10 +16,12 @@ demoReset:
   # wissen.
   confirmWipe: ""
 
-  # Kubernetes CronJob-syntax, in timeZone. 04:15 valt na het onderhoudsvenster
-  # van Nextcloud (maintenance_window_start 3 UTC in values/common.yaml) en ruim
-  # voor de ochtend.
-  schedule: "15 4 * * *"
+  # Kubernetes CronJob-syntax, in timeZone. Het onderhoudsvenster van Nextcloud
+  # (maintenance_window_start 3 in values/common.yaml) loopt van 03:00 tot 07:00
+  # UTC; dan draaien de zware achtergrondjobs. 01:30 Europe/Amsterdam is 00:30
+  # UTC in de winter en 23:30 UTC in de zomer: in beide seizoenen ruim vóór dat
+  # venster, ook met een uur voor de Job zelf.
+  schedule: "30 1 * * *"
   timeZone: Europe/Amsterdam
 
   # true = de nachtelijke CronJob staat stil (suspend). Zo zet je de reset uit

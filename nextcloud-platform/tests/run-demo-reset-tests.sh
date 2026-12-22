@@ -171,6 +171,7 @@ EOF
 render_appset_values "$WORK/t1.yaml" >"$WORK/v1.yaml"
 check "host uit tenant.hostname" test "$(yq .tenant.host "$WORK/v1.yaml")" = "cloud.zuiddrecht.nl"
 check "schedule" test "$(yq .demoReset.schedule "$WORK/v1.yaml")" = "30 2 * * *"
+check "chart-default gelijk aan appset-default" test "$(yq .demoReset.schedule "$CHART/values.yaml")" = "30 1 * * *"
 check "paused" test "$(yq .demoReset.paused "$WORK/v1.yaml")" = "true"
 check "exampleSets" test "$(yq -o=json -I=0 .demoReset.exampleSets "$WORK/v1.yaml")" = '["zuiddrecht","extra"]'
 check "mode" test "$(yq .demoReset.exampleSetMode "$WORK/v1.yaml")" = "reinstall"
@@ -192,7 +193,7 @@ tenant:
 EOF
 render_appset_values "$WORK/t2.yaml" >"$WORK/v2.yaml"
 check "afgeleide host" test "$(yq .tenant.host "$WORK/v2.yaml")" = "demo.accept.commonground.nu"
-check "schedule default" test "$(yq .demoReset.schedule "$WORK/v2.yaml")" = "15 4 * * *"
+check "schedule default" test "$(yq .demoReset.schedule "$WORK/v2.yaml")" = "30 1 * * *"
 check "paused default" test "$(yq .demoReset.paused "$WORK/v2.yaml")" = "false"
 check "exampleSets leeg" test "$(yq -o=json -I=0 .demoReset.exampleSets "$WORK/v2.yaml")" = '[]'
 check "mode default" test "$(yq .demoReset.exampleSetMode "$WORK/v2.yaml")" = "install"

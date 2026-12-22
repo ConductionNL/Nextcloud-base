@@ -694,7 +694,7 @@ validate_demo_reset() {
     local schedule
     schedule=$(yq eval "$base.schedule // \"\"" "$file" 2>/dev/null)
     if [ -n "$schedule" ] && ! [[ "$schedule" =~ ^[0-9*/,-]+( [0-9*/,-]+){4}$ ]]; then
-        log_error "$file: tenant.components.demoReset.schedule '$schedule' is geen cron-schema met vijf velden (bv. \"15 4 * * *\", tijdzone Europe/Amsterdam)."
+        log_error "$file: tenant.components.demoReset.schedule '$schedule' is geen cron-schema met vijf velden (bv. \"30 1 * * *\", tijdzone Europe/Amsterdam)."
         has_error=1
     fi
 
