@@ -38,6 +38,9 @@ spec:
   serviceAccountName: demo-reset
   automountServiceAccountToken: true
   restartPolicy: Never
+  # Tijd voor on_exit na een SIGTERM: de onderhoudsmodus weer uitzetten (een
+  # paar kubectl exec-aanroepen) voordat de kubelet SIGKILL stuurt.
+  terminationGracePeriodSeconds: {{ $root.Values.job.terminationGracePeriodSeconds }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 65534

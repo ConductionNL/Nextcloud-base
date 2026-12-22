@@ -57,8 +57,12 @@ image:
 
 job:
   # Een reset van een demo-tenant duurt minuten; een uur is ruim. Wat langer
-  # loopt, hangt.
+  # loopt, hangt. Het budget: wachten op cron.php ten hoogste 15 minuten
+  # (180 pogingen van 5 s), daarna de kopie van database en datamap. Bij de
+  # deadline krijgt het script SIGTERM en zet het de onderhoudsmodus weer uit,
+  # als dat vóór het wissen gebeurt; zie terminationGracePeriodSeconds.
   activeDeadlineSeconds: 3600
+  terminationGracePeriodSeconds: 120
 
 # Geen requests, alleen limits (Resource Policy in CLAUDE.md): een nachtelijke
 # Job hoeft geen capaciteit te reserveren. Het zware werk gebeurt in de pods

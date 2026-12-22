@@ -265,6 +265,10 @@ nextcloud)
         a="${a//\/proc\/1\/comm/$FAKE_ROOT/proc/1/comm}"
         args+=("$a")
     done
+    if [ -n "${FAKE_SLEEP_EXEC:-}" ] && [[ "${args[*]}" == *"$FAKE_SLEEP_EXEC"* ]]; then
+        touch "$S/sleeping"
+        exec sleep 30
+    fi
     if [ -n "${FAKE_FAIL_EXEC:-}" ] && [[ "${args[*]}" == *"$FAKE_FAIL_EXEC"* ]]; then
         echo "nep-kubectl: faalinjectie op '$FAKE_FAIL_EXEC'" >&2
         exit 1
@@ -391,7 +395,8 @@ new_tenant() {
     : >"$FAKE_STATE/kubectl.log"
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
-        FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY FAKE_UPGRADE_DURING_RESET
+        FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY FAKE_UPGRADE_DURING_RESET \
+        FAKE_SLEEP_EXEC
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -407,14 +412,18 @@ visitors_were_here() {
 
 run_script() { # <mode> ; zet RC en schrijft uitvoer naar $WORK/out
     set +e
+    script_env "$@" >"$WORK/out" 2>&1
+    RC=$?
+    set -e
+}
+
+script_env() {
     env PATH="$STUBS:$PATH" KUBECTL="$STUBS/kubectl" CURL="$STUBS/curl" WAIT_STEP=0 CRON_WAIT_TRIES=3 \
         POD_NAMESPACE=zuiddrecht-prod TENANT_NAME=zuiddrecht-prod TENANT_HOST=cloud.zuiddrecht.nl \
         CONFIRM_WIPE="${CONFIRM:-zuiddrecht-prod}" EXAMPLE_SETS="${SETS-zuiddrecht}" \
         EXAMPLE_SET_MODE="${SETMODE:-install}" PASSWORD_FILE="${PWFILE:-}" \
         LIMIT_APPS="${LIMITAPPS-}" LIMIT_EXCEPT_GROUPS="${LIMITEXCEPT-}" \
-        bash "$SCRIPT" "$1" >"$WORK/out" 2>&1
-    RC=$?
-    set -e
+        bash "$SCRIPT" "$1"
 }
 
 db() { cat "$FAKE_STATE/db/$1/content" 2>/dev/null || echo "<geen>"; }
@@ -449,6 +458,30 @@ check "geen incoming-database over" test ! -d "$FAKE_STATE/db/nextcloud_demo_inc
 check "onderhoudsmodus weer uit" not maint_on_now
 check "eerst onderhoud, dan kopie" grep -q 'CREATE DATABASE "nextcloud_demo_incoming" TEMPLATE "nextcloud"' "$FAKE_STATE/sql.log"
 check "gewacht op cron" test "$(cat "$FAKE_STATE/cron")" = "0"
+finish
+
+start "script: SIGTERM na maint_on zet onderhoud weer uit (deadline of eviction)"
+new_tenant
+FAKE_SLEEP_EXEC='tar -cf' script_env golden >"$WORK/out" 2>&1 &
+pid=$!
+for _ in $(seq 1 100); do [ -f "$FAKE_STATE/sleeping" ] && break; sleep 0.1; done
+check "script hing in de kopie" test -f "$FAKE_STATE/sleeping"
+check "onderhoud stond aan" maint_on_now
+# $pid is de subshell van de functie; het script zelf is zijn kind (env doet exec).
+script_pid="$(pgrep -P "$pid" | head -n1)"
+kill -TERM "$script_pid"
+set +e
+wait "$pid"
+RC=$?
+set -e
+check "exit 143" test "$RC" -eq 143
+check "onderhoudsmodus weer uit" not maint_on_now
+check "melding" grep -qF 'SIGTERM of SIGINT ontvangen' "$WORK/out"
+check "geen gouden database" test ! -d "$FAKE_STATE/db/nextcloud_demo_golden"
+finish
+
+start "chart: terminationGracePeriodSeconds voor on_exit"
+check "grace period gezet" test "$(yq 'select(.kind == "CronJob" and .metadata.name == "demo-reset") | .spec.jobTemplate.spec.template.spec.terminationGracePeriodSeconds' "$WORK/on.yaml")" = "120"
 finish
 
 start "script: golden weigert als de tenant al in onderhoud staat"

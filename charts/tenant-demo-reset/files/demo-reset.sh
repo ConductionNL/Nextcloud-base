@@ -146,15 +146,29 @@ one_pod() {
   printf '%s' "${pods[0]}"
 }
 
-nc() { "${KUBECTL}" exec -n "${NS}" "${NC_POD}" -c nextcloud -- "$@"; }
-nc_in() { "${KUBECTL}" exec -i -n "${NS}" "${NC_POD}" -c nextcloud -- "$@"; }
+# bash draait als PID 1 in de Job-pod. Zonder handler negeert hij SIGTERM
+# (deadline, eviction, drain), en een trap draait pas als het lopende commando
+# klaar is. Daarom lopen de exec-aanroepen op de achtergrond met `wait`: die
+# breekt een trap wel af, zodat on_exit de onderhoudsmodus nog uitzet.
+CHILD=""
+interruptible() {
+  local rc=0
+  "$@" <&0 &
+  CHILD=$!
+  wait "${CHILD}" || rc=$?
+  CHILD=""
+  return "${rc}"
+}
+
+nc() { interruptible "${KUBECTL}" exec -n "${NS}" "${NC_POD}" -c nextcloud -- "$@"; }
+nc_in() { interruptible "${KUBECTL}" exec -i -n "${NS}" "${NC_POD}" -c nextcloud -- "$@"; }
 
 # occ als www-data, op dezelfde manier als de entrypoint van de image het doet
 # (`su -p` houdt de omgeving van de container, dus ook REDIS_HOST en de S3-env).
 # Alleen vaste woorden en gevalideerde set-namen komen hier doorheen.
 occ() { nc su -p www-data -s /bin/sh -c "${OCC} $*"; }
 
-pg() { "${KUBECTL}" exec -n "${NS}" "${PG_POD}" -c postgresql -- "$@"; }
+pg() { interruptible "${KUBECTL}" exec -n "${NS}" "${PG_POD}" -c postgresql -- "$@"; }
 
 # Eén SQL-statement als de postgres-superuser, via 127.0.0.1 in de pod zelf.
 # Het wachtwoord leest de pod uit zijn eigen secret-bestand (Bitnami
@@ -262,7 +276,13 @@ on_exit() {
   fi
   exit "${rc}"
 }
+on_term() {
+  log "SIGTERM of SIGINT ontvangen; stoppen" >&2
+  if [ -n "${CHILD}" ]; then kill "${CHILD}" 2>/dev/null || true; fi
+  exit 143
+}
 trap on_exit EXIT
+trap on_term TERM INT
 
 # ---------------------------------------------------------------------------
 # Gedeelde voorcontrole
