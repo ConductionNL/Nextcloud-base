@@ -145,7 +145,6 @@ echo "validator-tests OK"
 # validator-tests hierboven zien de render niet.
 nextcloud-platform/tests/render-extra-hosts.sh >/dev/null
 echo "render-extra-hosts OK"
-
 # Fixture-tests voor de Conduction-apps install-hook in values/common.yaml. Die
 # hook draait in elke tenant-pod; een fout erin merk je pas bij de herstart van
 # de hele vloot. De suite draait hem lokaal met stubs en eist pariteit met de

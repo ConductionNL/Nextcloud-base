@@ -134,9 +134,21 @@ externalDatabase:
 # De fasering zit niet in dit bestand maar in de refs: wave-0 volgt main
 # en krijgt dit bij de merge, de andere 74 volgen `release` en krijgen
 # het pas bij promotie. Zie CLAUDE.md, sectie Sync Windows.
+#
+# Digest-pin sinds 2026-11-19 (PHP security release 2026-11-18): Docker Hub
+# heeft `32.0.15-fpm` herbouwd op PHP 8.3.37 zonder de tag te veranderen.
+# Met IfNotPresent zou een node die de oude 32.0.15-fpm (PHP 8.3.36) al
+# heeft die blijven draaien. De chart (8.9.0) rendert geen `digest:`-veld,
+# maar plakt `tag` letterlijk achter `repository:`, dus `@sha256:` in de tag
+# komt in de podspec en dwingt de pull af. Bij een volgende tag: digest
+# meenemen of weghalen, nooit een oude digest onder een nieuwe tag laten.
+#
+# Digest bijgewerkt 2026-12-18 (PHP security release 2026-12-17): zelfde
+# tag, herbouwd op PHP 8.3.38. Gecontroleerd in de image-config:
+# PHP_VERSION=8.3.38, NEXTCLOUD_VERSION=32.0.15.
 image:
   repository: nextcloud
-  tag: "32.0.13-fpm"
+  tag: "32.0.15-fpm@sha256:9b45a07ed05cd8484163fba214c63ce175b1c0f57cdc0b9cd4d3ff8c73bc3e11"
   pullPolicy: IfNotPresent
 
 # Replica count (can be overridden per env/tenant)
@@ -547,6 +559,10 @@ nextcloud:
         local APP_NAME=$1 VERSION=$2
         local ASSET="$APP_NAME-$VERSION.tar.gz"
         local URL="https://github.com/ConductionNL/$APP_NAME/releases/download/v$VERSION/$ASSET"
+        # A few older releases published the asset with a leading "v" baked into the
+        # filename itself (e.g. "openconnector-v0.2.24-woo-3.tar.gz"), not just the tag.
+        # Current releases don't do this; this is a fallback name to try on 404.
+        local URL_LEGACY="https://github.com/ConductionNL/$APP_NAME/releases/download/v$VERSION/$APP_NAME-v$VERSION.tar.gz"
         local WORK STAGE CODE EXPECTED ACTUAL LISTING TOPS XML_ID XML_VER PREV_VER d
 
         if ! [[ "$APP_NAME" =~ $ID_RE ]] || ! [[ "$VERSION" =~ $VER_RE ]]; then
@@ -574,8 +590,14 @@ nextcloud:
         if ! curl -fsSL --proto =https --proto-redir =https --connect-timeout 10 \
             --speed-limit 10240 --speed-time 20 \
             --retry 3 --retry-delay 5 --retry-max-time 50 "$URL" -o "$WORK/$ASSET" 2>>"$LOG"; then
-          fail "$APP_NAME v$VERSION: GitHub download failed for $URL (installed version kept)"
-          rm -rf "$WORK"; return 1
+          log "$APP_NAME v$VERSION: $URL failed, retrying with legacy asset name $URL_LEGACY"
+          if ! curl -fsSL --proto =https --proto-redir =https --connect-timeout 10 \
+              --speed-limit 10240 --speed-time 20 \
+              --retry 3 --retry-delay 5 --retry-max-time 50 "$URL_LEGACY" -o "$WORK/$ASSET" 2>>"$LOG"; then
+            fail "$APP_NAME v$VERSION: GitHub download failed for $URL and $URL_LEGACY (installed version kept)"
+            rm -rf "$WORK"; return 1
+          fi
+          URL="$URL_LEGACY"
         fi
 
         # The .sha256 comes from the same release as the tarball: an integrity
