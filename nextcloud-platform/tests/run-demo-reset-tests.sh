@@ -292,6 +292,11 @@ line="maint=$m $*"
 [ -n "${OC_PASS:-}" ] && line="$line OC_PASS=$OC_PASS"
 echo "$line" >>"$S/occ.log"
 if [ -n "${FAKE_FAIL_OCC:-}" ] && [[ "$*" == *"$FAKE_FAIL_OCC"* ]]; then exit 1; fi
+# Zonder live database start occ niet (Util::needUpgrade leest de apps uit de
+# database); alleen maintenance:mode schrijft config.php en werkt nog.
+if [ ! -d "$S/db/nextcloud" ] && [[ "$*" != maintenance:mode* ]]; then
+    echo "occ-stub: database nextcloud bestaat niet" >&2; exit 1
+fi
 case "$*" in
     "status --output=json")
         up=false; [ -f "$S/needs-upgrade" ] && up=true
@@ -567,12 +572,24 @@ mv "$FAKE_STATE/db/nextcloud" "$FAKE_STATE/db/nextcloud_demo_previous"
 mkdir "$FAKE_STATE/db/nextcloud_demo_incoming" && echo "demo" >"$FAKE_STATE/db/nextcloud_demo_incoming/content"
 touch "$FAKE_STATE/maintenance"
 cp "$FAKE_ROOT/var/www/demo-reset/golden/COMPLETE" "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
-run_script reset
+# Zonder database faalt status.php, dus de pod is niet Ready.
+FAKE_NC_READY=False run_script reset
 check "exit 0" test "$RC" -eq 0
+check "herstelpad gekozen" grep -qF 'deze run maakt hem af' "$WORK/out"
 check "database terug" test "$(db nextcloud)" = "demo"
 check "geen previous/incoming over" test ! -d "$FAKE_STATE/db/nextcloud_demo_previous" -a ! -d "$FAKE_STATE/db/nextcloud_demo_incoming"
 check "onderhoud uit" not maint_on_now
 check "marker weg" test ! -e "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+finish
+
+start "script: live database weg zonder marker: geen herstelpoging"
+golden_ready
+mv "$FAKE_STATE/db/nextcloud" "$FAKE_STATE/db/nextcloud_demo_previous"
+touch "$FAKE_STATE/maintenance"
+run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'bestaat niet en er is geen onderbroken demo-reset' "$WORK/out"
+check "previous niet weggegooid" test -d "$FAKE_STATE/db/nextcloud_demo_previous"
 finish
 
 start "script: onderhoudsmodus van iemand anders (geen marker) wist niets"

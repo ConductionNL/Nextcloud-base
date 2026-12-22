@@ -187,6 +187,13 @@ kubectl exec -n "$NS" deploy/nextcloud -c nextcloud -- cat /var/www/demo-reset/l
 | Ná stap 4 | "de onderhoudsmodus BLIJFT AAN" | Start de reset opnieuw, zie hieronder. De momentopname is niet aangeraakt. |
 | Bij het laden van een set (stap 8) | Job `Failed`, tenant in de lucht op de momentopname | Lees de occ-uitvoer in de log. Datums staan op de momentopname tot de volgende run. |
 
+Stopte een reset tussen de twee renames (stap 4), dan bestaat de live database
+even niet en start `occ` niet. Een nieuwe reset-Job ziet dat aan de marker
+`/var/www/demo-reset/reset-in-progress`: hij slaat de occ-controles over (die
+deed de onderbroken run al), maakt de database opnieuw uit de momentopname en
+gaat verder. Ontbreekt de live database zonder marker, dan doet de Job niets;
+dat is geen stand die deze component maakt.
+
 De reset met de hand starten:
 
 ```bash

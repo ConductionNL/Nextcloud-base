@@ -301,17 +301,33 @@ readonly GOLDEN_DB="${LIVE_DB}_demo_golden"
 readonly INCOMING_DB="${LIVE_DB}_demo_incoming"
 readonly PREVIOUS_DB="${LIVE_DB}_demo_previous"
 
-STATUS="$(occ status --output=json)"
-jq -e '.installed == true' >/dev/null <<<"${STATUS}" || die "Nextcloud is niet geïnstalleerd volgens occ status."
+# Herstel: een vorige reset stopte tussen de twee renames, dus de live database
+# bestaat niet. occ kan dan niet starten (occ status leest de apps uit de
+# database), dus de occ-controles hieronder kunnen niet. Die deed de run die de
+# marker schreef al; de marker staat er pas als ze allemaal slaagden.
+RECOVERY=0
+if ! db_exists "${LIVE_DB}"; then
+  [ "${MODE}" = "reset" ] && [ -n "${IN_PROGRESS}" ] ||
+    die "database ${LIVE_DB} bestaat niet en er is geen onderbroken demo-reset (${MARKER} ontbreekt). Deze Job herstelt dat niet; zie docs/DEMO-RESET.md."
+  RECOVERY=1
+  log "database ${LIVE_DB} ontbreekt en ${MARKER} staat er: een vorige reset stopte tijdens de wissel; deze run maakt hem af"
+fi
 
-INSTANCEID="$(occ config:system:get instanceid || true)"
-[ -n "${INSTANCEID}" ] || die "instanceid is leeg in config.php."
+STATUS='{}'
+INSTANCEID=""
+if [ "${RECOVERY}" -eq 0 ]; then
+  STATUS="$(occ status --output=json)"
+  jq -e '.installed == true' >/dev/null <<<"${STATUS}" || die "Nextcloud is niet geïnstalleerd volgens occ status."
 
-# Deze component zet alleen een lokale datamap terug. Staan de bestanden in S3
-# (primary objectstore), dan zou een teruggezette database naar objecten
-# wijzen die er niet meer zijn. Dan stoppen in plaats van half werk.
-if occ config:system:get objectstore >/dev/null 2>&1; then
-  die "deze tenant heeft een S3 primary objectstore. demo-reset zet alleen een lokale datamap terug; er is niets gewist."
+  INSTANCEID="$(occ config:system:get instanceid || true)"
+  [ -n "${INSTANCEID}" ] || die "instanceid is leeg in config.php."
+
+  # Deze component zet alleen een lokale datamap terug. Staan de bestanden in S3
+  # (primary objectstore), dan zou een teruggezette database naar objecten
+  # wijzen die er niet meer zijn. Dan stoppen in plaats van half werk.
+  if occ config:system:get objectstore >/dev/null 2>&1; then
+    die "deze tenant heeft een S3 primary objectstore. demo-reset zet alleen een lokale datamap terug; er is niets gewist."
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -433,7 +449,11 @@ reset_to_golden() {
   manifest="$(nc cat "${STORE}/golden/manifest.json")"
   [ "$(jq -r .id <<<"${manifest}")" = "${golden_id}" ] ||
     die "manifest.json hoort niet bij COMPLETE (${golden_id}). Er is niets gewist."
-  [ "$(jq -r .instanceid <<<"${manifest}")" = "${INSTANCEID}" ] ||
+  if [ "${RECOVERY}" -eq 1 ]; then
+    [ "${IN_PROGRESS}" = "${golden_id}" ] ||
+      die "${MARKER} hoort bij momentopname '${IN_PROGRESS}', niet bij ${golden_id}. Herstel met de hand: docs/DEMO-RESET.md."
+  fi
+  [ "${RECOVERY}" -eq 1 ] || [ "$(jq -r .instanceid <<<"${manifest}")" = "${INSTANCEID}" ] ||
     die "de momentopname is van een andere instantie (instanceid verschilt). Er is niets gewist."
   # config/ gaat niet terug, dus config.php houdt de versie van de draaiende
   # core. Een database van een oudere core zou dan zonder core-migraties en
@@ -446,7 +466,7 @@ reset_to_golden() {
   else
     live_version="$(jq -r '.versionstring // ""' <<<"${STATUS}")"
   fi
-  [ -n "${golden_version}" ] && [ "${golden_version}" = "${live_version}" ] ||
+  [ "${RECOVERY}" -eq 1 ] || { [ -n "${golden_version}" ] && [ "${golden_version}" = "${live_version}" ]; } ||
     die "de momentopname is van Nextcloud ${golden_version:-onbekend}, de tenant draait ${live_version:-onbekend}. Neem een nieuwe momentopname (docs/DEMO-RESET.md). Er is niets gewist."
   db_exists "${GOLDEN_DB}" || die "database ${GOLDEN_DB} ontbreekt. Er is niets gewist."
   golden_comment="$(sql "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '${GOLDEN_DB}'")"
@@ -454,7 +474,9 @@ reset_to_golden() {
     die "database ${GOLDEN_DB} ('${golden_comment}') hoort niet bij momentopname ${golden_id}. Er is niets gewist."
   log "momentopname ${golden_id} terugzetten"
 
-  if jq -e '.maintenance == true' >/dev/null <<<"${STATUS}"; then
+  if [ "${RECOVERY}" -eq 1 ]; then
+    log "herstel: onderhoudsmodus blijft zoals hij is tot de database terug is"
+  elif jq -e '.maintenance == true' >/dev/null <<<"${STATUS}"; then
     # Alleen een eigen, onderbroken run mag hier doorgaan. Onderhoudsmodus van
     # een upgrade of een beheerder is van iemand anders.
     [ -n "${IN_PROGRESS}" ] ||
