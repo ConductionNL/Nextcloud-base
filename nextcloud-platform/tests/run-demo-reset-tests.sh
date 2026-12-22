@@ -415,7 +415,10 @@ case "$*" in
         echo "{\"installed\":true,\"version\":\"$v\",\"versionstring\":\"${v%.*}\",\"maintenance\":$mm,\"needsDbUpgrade\":$up}" ;;
     "config:system:get instanceid") echo "${FAKE_INSTANCEID-oc1234}" ;;
     "config:system:get dbtableprefix") echo "oc_" ;;
-    "config:system:get objectstore") [ -n "${FAKE_OBJECTSTORE:-}" ] && { echo S3; exit 0; }; exit 1 ;;
+    "config:system:get objectstore")
+        [ -n "${FAKE_OBJECTSTORE_ERROR:-}" ] && { echo "PHP Fatal error: faalinjectie" >&2; exit 255; }
+        [ -n "${FAKE_OBJECTSTORE:-}" ] && { echo S3; exit 0; }; exit 1 ;;
+    "config:system:get objectstore_multibucket") [ -n "${FAKE_MULTIBUCKET:-}" ] && { echo S3; exit 0; }; exit 1 ;;
     "maintenance:mode --on") touch "$S/maintenance" ;;
     "maintenance:mode --off") rm -f "$S/maintenance" ;;
     "app:list --output=json")
@@ -514,7 +517,7 @@ new_tenant() {
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
         FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY FAKE_UPGRADE_DURING_RESET \
-        FAKE_SLEEP_EXEC FAKE_DF_KB FAKE_PG_DF_KB FAKE_DB_BYTES FAKE_APP_PASSWORDS FAKE_OAUTH_CLIENTS
+        FAKE_OBJECTSTORE_ERROR FAKE_MULTIBUCKET FAKE_SLEEP_EXEC FAKE_DF_KB FAKE_PG_DF_KB FAKE_DB_BYTES FAKE_APP_PASSWORDS FAKE_OAUTH_CLIENTS
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -793,6 +796,20 @@ check "exit 1" test "$RC" -eq 1
 check "melding" grep -qF 'S3 primary objectstore' "$WORK/out"
 check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
 check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+finish
+
+start "script: S3-check faalt dicht: een occ-fout is geen 'geen S3', multibucket telt ook"
+golden_ready
+visitors_were_here
+FAKE_OBJECTSTORE_ERROR=1 run_script reset
+check "occ-fout: exit 1" test "$RC" -eq 1
+check "occ-fout: melding" grep -qF "kan niet vaststellen of 'objectstore' in config.php staat (occ exit 255" "$WORK/out"
+check "occ-fout: database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "occ-fout: nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+FAKE_MULTIBUCKET=1 run_script reset
+check "multibucket: exit 1" test "$RC" -eq 1
+check "multibucket: melding" grep -qF 'S3 primary objectstore' "$WORK/out"
+check "multibucket: database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
 finish
 
 start "script: fout vóór het wissen zet onderhoud weer uit"

@@ -389,6 +389,14 @@ readonly GOLDEN_DB="${LIVE_DB}_demo_golden"
 readonly INCOMING_DB="${LIVE_DB}_demo_incoming"
 readonly PREVIOUS_DB="${LIVE_DB}_demo_previous"
 
+system_config_set() { # <sleutel>: 0 = gezet, 1 = niet gezet, anders stoppen
+  local out rc=0
+  out="$(occ config:system:get "$1" 2>&1)" || rc=$?
+  [ "${rc}" -eq 0 ] && return 0
+  [ "${rc}" -eq 1 ] && [ -z "${out}" ] && return 1
+  die "kan niet vaststellen of '$1' in config.php staat (occ exit ${rc}: ${out:-geen uitvoer})."
+}
+
 # Herstel: een vorige reset stopte tussen de twee renames, dus de live database
 # bestaat niet. occ kan dan niet starten (occ status leest de apps uit de
 # database), dus de occ-controles hieronder kunnen niet. Die deed de run die de
@@ -414,7 +422,10 @@ if [ "${RECOVERY}" -eq 0 ]; then
   # Deze component zet alleen een lokale datamap terug. Staan de bestanden in S3
   # (primary objectstore), dan zou een teruggezette database naar objecten
   # wijzen die er niet meer zijn. Dan stoppen in plaats van half werk.
-  if occ config:system:get objectstore >/dev/null 2>&1; then
+  # Alleen "exit 1 zonder uitvoer" betekent "niet gezet". Elke andere fout
+  # (exec, PHP) is geen bewijs dat er geen S3 is, en deze check staat hier om
+  # een wis te stoppen.
+  if system_config_set objectstore || system_config_set objectstore_multibucket; then
     die "deze tenant heeft een S3 primary objectstore. demo-reset zet alleen een lokale datamap terug."
   fi
 fi
