@@ -458,12 +458,20 @@ tar -cf - --exclude=./nextcloud.log --exclude='./nextcloud.log.*' --exclude=./au
 # reset: zet de momentopname terug
 # ---------------------------------------------------------------------------
 
+# Een set die faalt, stopt de rest niet: de volgende sets en de stap
+# limitApps draaien nog. De functie geeft aan het eind 1 als er een faalde.
+# Wordt aangeroepen met `||`, dus set -e geldt hier niet: elke stap toetst
+# zelf zijn exit-code.
 load_example_sets() {
-  local set_id args
+  local set_id args failed=0
   for set_id in ${EXAMPLE_SETS}; do
     if [ "${EXAMPLE_SET_MODE}" = "reinstall" ]; then
       log "voorbeeldset ${set_id} verwijderen"
-      occ openregister:example-set:remove "${set_id}"
+      if ! occ openregister:example-set:remove "${set_id}"; then
+        log "FOUT: voorbeeldset ${set_id} verwijderen mislukte; niet opnieuw geladen" >&2
+        failed=1
+        continue
+      fi
     fi
     log "voorbeeldset ${set_id} laden"
     if [ -n "${PASSWORD_FILE}" ]; then
@@ -471,24 +479,33 @@ load_example_sets() {
       # de exec-aanroep en dus niet in een audit-log van de API-server.
       args="openregister:example-set:install ${set_id} --password-from-env"
       # shellcheck disable=SC2016 # OC_PASS hoort in de Nextcloud-container gelezen te worden
-      nc_in sh -c 'IFS= read -r OC_PASS; export OC_PASS; exec su -p www-data -s /bin/sh -c "$1"' sh "${OCC} ${args}" <"${PASSWORD_FILE}"
-    else
-      occ openregister:example-set:install "${set_id}"
+      if ! nc_in sh -c 'IFS= read -r OC_PASS; export OC_PASS; exec su -p www-data -s /bin/sh -c "$1"' sh "${OCC} ${args}" <"${PASSWORD_FILE}"; then
+        log "FOUT: voorbeeldset ${set_id} laden mislukte" >&2
+        failed=1
+      fi
+    elif ! occ openregister:example-set:install "${set_id}"; then
+      log "FOUT: voorbeeldset ${set_id} laden mislukte" >&2
+      failed=1
     fi
   done
+  return "${failed}"
 }
 
 # Zet elke app uit LIMIT_APPS aan voor alle groepen behalve LIMIT_EXCEPT_GROUPS.
 # Draait na de voorbeeldsets, omdat een set groepen aanmaakt die er in de
-# momentopname nog niet waren. Een app die Nextcloud niet tot groepen laat
-# beperken (bv. spreed, photos, activity) gaat aan voor iedereen, met een WARN.
+# momentopname nog niet waren. Alleen een app die Nextcloud uitdrukkelijk niet
+# tot groepen laat beperken ("can't be enabled for groups", bv. spreed, photos,
+# activity) gaat aan voor iedereen, met een WARN. Elke andere fout zet de app
+# UIT: liever een app weg dan werkplek-apps open voor elke bezoeker. De functie
+# geeft dan 1, zodat de Job faalt.
 # Per app apart: één weigering in een gezamenlijke aanroep liet de rest uit.
+# Wordt aangeroepen met `||`, dus set -e geldt hier niet.
 limit_apps_to_groups() {
-  local groups_json apps_json app group g except
+  local groups_json apps_json app group g except out failed=0
   local -a groups=() group_args=()
   [ -n "${LIMIT_APPS}" ] || return 0
 
-  groups_json="$(occ group:list --output=json)"
+  groups_json="$(occ group:list --output=json)" || die "occ group:list mislukte; apps niet beperkt."
   while IFS= read -r group; do
     except=0
     for g in ${LIMIT_EXCEPT_GROUPS}; do [ "${group}" = "${g}" ] && except=1; done
@@ -501,19 +518,28 @@ limit_apps_to_groups() {
     die "geen groepen over na het weglaten van '${LIMIT_EXCEPT_GROUPS}'; apps niet beperkt."
   for group in "${groups[@]}"; do group_args+=("--groups=${group}"); done
 
-  apps_json="$(occ app:list --output=json)"
+  apps_json="$(occ app:list --output=json)" || die "occ app:list mislukte; apps niet beperkt."
   for app in ${LIMIT_APPS}; do
     if ! jq -e --arg a "${app}" '(.enabled // {}) + (.disabled // {}) | has($a)' >/dev/null <<<"${apps_json}"; then
       log "app ${app} is niet geïnstalleerd; overgeslagen"
       continue
     fi
-    if occ app:enable "${group_args[@]}" "${app}" >/dev/null; then
+    # occ app:enable schrijft zijn weigering naar stdout, dus 2>&1.
+    if out="$(occ app:enable "${group_args[@]}" "${app}" 2>&1)"; then
       log "app ${app} beperkt tot ${#groups[@]} groepen"
-    else
+    elif [[ "${out}" == *"can't be enabled for groups"* ]]; then
       log "WARN: app ${app} laat zich niet tot groepen beperken; aan voor iedereen" >&2
-      occ app:enable "${app}" >/dev/null
+      if ! occ app:enable "${app}" >/dev/null; then
+        log "FOUT: app ${app} aanzetten mislukte" >&2
+        failed=1
+      fi
+    else
+      log "FOUT: app ${app} beperken mislukte (${out:-geen uitvoer}); de app gaat uit, zodat hij niet voor iedereen open staat" >&2
+      occ app:disable "${app}" >/dev/null || log "FOUT: app ${app} uitzetten mislukte ook; zet hem met de hand uit" >&2
+      failed=1
     fi
   done
+  return "${failed}"
 }
 
 # De database gaat terug naar de momentopname, de app-code en de state van de
@@ -692,8 +718,11 @@ cp -a '${STORE}/golden/data/.' '${DATA}/'"
   DESTRUCTIVE=0
   log "tenant staat op momentopname ${golden_id}"
 
-  load_example_sets
-  limit_apps_to_groups
+  # Een falende set slaat limitApps niet over: dan zouden de werkplek-apps open
+  # blijven zoals de momentopname ze heeft. Eerst allebei, dan pas falen.
+  local after_failed=0
+  load_example_sets || after_failed=1
+  limit_apps_to_groups || after_failed=1
 
   STATUS="$(occ status --output=json)"
   jq -e '.installed == true and .maintenance == false and .needsDbUpgrade == false' >/dev/null <<<"${STATUS}" ||
@@ -701,6 +730,8 @@ cp -a '${STORE}/golden/data/.' '${DATA}/'"
   "${CURL}" -fsS --max-time 30 -H "Host: ${TENANT_HOST}" "${STATUS_URL}" |
     jq -e '.installed == true and .maintenance == false' >/dev/null ||
     die "status.php via de service geeft geen gezonde tenant."
+  [ "${after_failed}" -eq 0 ] ||
+    die "de tenant staat op momentopname ${golden_id} en is in de lucht, maar een voorbeeldset of limitApps faalde; zie de FOUT-regels hierboven."
 
   nc sh -c "echo '$(date -u +%Y-%m-%dT%H:%M:%SZ) ${golden_id}' > '${STORE}/last-reset'"
   log "klaar"

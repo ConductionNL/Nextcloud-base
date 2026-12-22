@@ -871,6 +871,25 @@ check "kalender nooit aangezet" not grep -q 'app:enable.*kalender' "$FAKE_STATE/
 check "na de voorbeeldset" before "openregister:example-set:install zuiddrecht" "app:enable --groups=admin --groups=medewerkers dossiq"
 finish
 
+start "script: limitApps met een gewone fout zet de app uit, nooit aan voor iedereen"
+golden_ready
+FAKE_FAIL_OCC='app:enable --groups=admin --groups=medewerkers dossiq' LIMITAPPS="dossiq mail" LIMITEXCEPT=inwoners run_script reset
+check "exit 1" test "$RC" -eq 1
+check "dossiq nooit aan voor iedereen" not grep -q '^maint=0 app:enable dossiq$' "$FAKE_STATE/occ.log"
+check "dossiq uit" grep -q '^maint=0 app:disable dossiq$' "$FAKE_STATE/occ.log"
+check "mail nog wel beperkt" grep -q '^maint=0 app:enable --groups=admin --groups=medewerkers mail$' "$FAKE_STATE/occ.log"
+check "FOUT in de log" grep -qF 'FOUT: app dossiq beperken mislukte' "$WORK/out"
+check "tenant in de lucht" not maint_on_now
+finish
+
+start "script: een falende voorbeeldset slaat limitApps niet over"
+golden_ready
+FAKE_FAIL_OCC='openregister:example-set:install' LIMITAPPS="dossiq" LIMITEXCEPT=inwoners run_script reset
+check "exit 1" test "$RC" -eq 1
+check "limitApps draaide toch" grep -q '^maint=0 app:enable --groups=admin --groups=medewerkers dossiq$' "$FAKE_STATE/occ.log"
+check "melding" grep -qF 'een voorbeeldset of limitApps faalde' "$WORK/out"
+finish
+
 start "script: zonder limitApps geen groepsstap"
 golden_ready
 run_script reset

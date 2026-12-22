@@ -113,9 +113,13 @@ app uit en weer aan, en dan vervalt een groepsbeperking.
         exceptGroups: [inwoners]
 ```
 
-Faalt deze stap (geen groep over, of een groepsnaam die niet veilig door `occ`
-kan), dan faalt de Job zichtbaar. De tenant staat dan al op de momentopname en
-blijft in de lucht.
+Alleen een app die Nextcloud uitdrukkelijk niet tot groepen laat beperken
+("can't be enabled for groups") gaat aan voor iedereen. Faalt het beperken om
+een andere reden, dan zet de reset die app uit: liever een app weg dan
+werkplek-apps open voor elke bezoeker. Faalt deze stap (ook: geen groep over,
+of een groepsnaam die niet veilig door `occ` kan), dan faalt de Job zichtbaar.
+De tenant staat dan al op de momentopname en blijft in de lucht. Een falende
+voorbeeldset slaat deze stap niet over.
 
 ### install of reinstall
 
@@ -166,7 +170,9 @@ hij compleet is.
    Daarna, met `limitApps`, per app `occ app:enable --groups=<g> ... <app>` voor
    elke groep behalve `exceptGroups`. Een app die Nextcloud niet tot groepen
    laat beperken (spreed, photos, activity) gaat aan voor iedereen, met een
-   WARN in de log; een app die niet geïnstalleerd is, wordt overgeslagen.
+   WARN in de log; een app die niet geïnstalleerd is, wordt overgeslagen; bij
+   elke andere fout gaat de app uit. Een falende set stopt de andere sets en
+   deze stap niet; de Job faalt pas daarna.
 9. Eindcontrole: `occ status` en `status.php` via de service.
    `/var/www/demo-reset/last-reset` krijgt tijd en momentopname-id.
 
