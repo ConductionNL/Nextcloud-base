@@ -32,8 +32,10 @@
 #                 draaiende tenant. De momentopname weigert terug te zetten als
 #                 de instanceid niet gelijk is aan die in de momentopname.
 #   custom_apps/  de app-code is van de install-hook, net als zijn state-bestand
-#                 data/.conduction-apps-state. Een app die na de momentopname
-#                 nieuwer is geworden, krijgt na het terugzetten `occ upgrade`.
+#                 data/.conduction-apps-state. Wat de live tenant aan apps anders
+#                 heeft dan de momentopname, zet de reset na het terugzetten
+#                 recht (app_plan). Een app die na de momentopname nieuwer is
+#                 geworden, krijgt na het terugzetten `occ upgrade`.
 #                 Dat geldt alleen voor apps: draait de tenant een andere
 #                 Nextcloud-versie dan de momentopname, dan weigert de reset
 #                 (config.php houdt de nieuwe versie, de database is van de oude,
@@ -281,7 +283,14 @@ PG_POD="${PG_INFO%% *}"
 log "nextcloud-pod ${NC_POD}, postgres-pod ${PG_POD}"
 [ "${PG_INFO##* }" = "True" ] || die "postgres-pod ${PG_POD} is niet Ready."
 
+# De marker is JSON: {id, enable, disable, upgrade}, met het app-plan dat de
+# onderbroken run uit de live tenant afleidde (zie app_plan).
 IN_PROGRESS="$(nc cat "${MARKER}" 2>/dev/null || true)"
+IN_PROGRESS_ID=""
+if [ -n "${IN_PROGRESS}" ]; then
+  IN_PROGRESS_ID="$(jq -er '.id' <<<"${IN_PROGRESS}" 2>/dev/null)" ||
+    die "${MARKER} is onleesbaar ('${IN_PROGRESS}'). Herstel met de hand: docs/DEMO-RESET.md."
+fi
 if [ "${MODE}" = "golden" ] && [ -n "${IN_PROGRESS}" ]; then
   die "er staat een onderbroken demo-reset (${MARKER}). Maak die eerst af met een reset-Job. Er is niets veranderd."
 fi
@@ -440,6 +449,41 @@ limit_apps_to_groups() {
   done
 }
 
+# De database gaat terug naar de momentopname, de app-code en de state van de
+# install-hook (data/.conduction-apps-state) niet. Die hook slaat zijn werk over
+# zolang zijn state klopt, dus een app die na de momentopname bij kwam, zou na
+# het terugzetten stil ontbreken. Het plan legt vóór het wissen vast wat de live
+# tenant anders heeft dan de momentopname; na het terugzetten zet de reset dat
+# recht, zodat de database weer bij de code en bij de hook-state past.
+#   enable   aan in de live tenant, niet in de momentopname
+#   disable  aan in de momentopname, niet meer in de live tenant
+app_plan() { # <manifest>
+  local live_apps
+  live_apps="$(occ app:list --output=json)"
+  jq -cn --argjson g "$(jq -c '.apps // {}' <<<"$1")" --argjson l "$(jq -c '.enabled // {}' <<<"${live_apps}")" '
+    {enable: [$l | keys[] | select(. as $k | $g | has($k) | not)],
+     disable: [$g | keys[] | select(. as $k | $l | has($k) | not)]}'
+}
+
+check_app_plan() { # <plan>
+  local app
+  while IFS= read -r app; do
+    [[ "${app}" =~ ^[a-z][a-z0-9_]{0,63}$ ]] || die "app '${app}' in het app-plan is geen app-id."
+  done < <(jq -r '(.enable // []) + (.disable // []) + (.upgrade // []) | .[]' <<<"$1")
+}
+
+apply_app_plan() { # <plan>
+  local app
+  for app in $(jq -r '.disable // [] | .[]' <<<"$1"); do
+    log "app ${app} staat in de live tenant niet aan: uit"
+    occ app:disable "${app}" >/dev/null
+  done
+  for app in $(jq -r '.enable // [] | .[]' <<<"$1"); do
+    log "app ${app} kwam na de momentopname: aan"
+    occ app:enable "${app}" >/dev/null
+  done
+}
+
 reset_to_golden() {
   local golden_id manifest golden_comment
 
@@ -450,8 +494,8 @@ reset_to_golden() {
   [ "$(jq -r .id <<<"${manifest}")" = "${golden_id}" ] ||
     die "manifest.json hoort niet bij COMPLETE (${golden_id}). Er is niets gewist."
   if [ "${RECOVERY}" -eq 1 ]; then
-    [ "${IN_PROGRESS}" = "${golden_id}" ] ||
-      die "${MARKER} hoort bij momentopname '${IN_PROGRESS}', niet bij ${golden_id}. Herstel met de hand: docs/DEMO-RESET.md."
+    [ "${IN_PROGRESS_ID}" = "${golden_id}" ] ||
+      die "${MARKER} hoort bij momentopname '${IN_PROGRESS_ID}', niet bij ${golden_id}. Herstel met de hand: docs/DEMO-RESET.md."
   fi
   [ "${RECOVERY}" -eq 1 ] || [ "$(jq -r .instanceid <<<"${manifest}")" = "${INSTANCEID}" ] ||
     die "de momentopname is van een andere instantie (instanceid verschilt). Er is niets gewist."
@@ -472,6 +516,14 @@ reset_to_golden() {
   golden_comment="$(sql "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = '${GOLDEN_DB}'")"
   [ "${golden_comment}" = "demo-reset ${golden_id}" ] ||
     die "database ${GOLDEN_DB} ('${golden_comment}') hoort niet bij momentopname ${golden_id}. Er is niets gewist."
+
+  local plan
+  if [ -n "${IN_PROGRESS}" ]; then
+    plan="${IN_PROGRESS}"
+  else
+    plan="$(app_plan "${manifest}")"
+  fi
+  check_app_plan "${plan}"
   log "momentopname ${golden_id} terugzetten"
 
   if [ "${RECOVERY}" -eq 1 ]; then
@@ -481,11 +533,11 @@ reset_to_golden() {
     # een upgrade of een beheerder is van iemand anders.
     [ -n "${IN_PROGRESS}" ] ||
       die "de tenant staat in onderhoudsmodus, maar niet door een onderbroken demo-reset (${MARKER} ontbreekt). Is iemand anders bezig?"
-    [ "${IN_PROGRESS}" = "${golden_id}" ] ||
-      die "${MARKER} hoort bij momentopname '${IN_PROGRESS}', niet bij ${golden_id}."
+    [ "${IN_PROGRESS_ID}" = "${golden_id}" ] ||
+      die "${MARKER} hoort bij momentopname '${IN_PROGRESS_ID}', niet bij ${golden_id}."
     log "de tenant stond al in onderhoudsmodus door een onderbroken reset; doorgaan, en hij gaat aan het eind uit"
   else
-    nc sh -c "echo '${golden_id}' > '${MARKER}'"
+    jq -c --arg id "${golden_id}" '. + {id: $id}' <<<"${plan}" | nc_in sh -c "cat > '${MARKER}'"
     MARKER_BY_US=1
     maint_on
   fi
@@ -510,6 +562,8 @@ reset_to_golden() {
 ! -name audit.log ! -name conduction-apps.log ! -name .conduction-apps-state -exec rm -rf {} + && \
 cp -a '${STORE}/golden/data/.' '${DATA}/'"
   log "datamap teruggezet"
+
+  apply_app_plan "${plan}"
 
   # APCu (memcache.local) leeft in het geheugen van de php-fpm-master. Een
   # reload (USR2) begint met een leeg geheugen. Faalt dat, dan verlopen die

@@ -52,7 +52,7 @@ codeboom die de image bij een upgrade met rsync overschrijft.
 | Wat | Waarom |
 |---|---|
 | `config/` | instanceid, passwordsalt en secret blijven van de draaiende tenant. De reset weigert een momentopname met een andere instanceid. |
-| `custom_apps/` en `data/.conduction-apps-state` | Die zijn van de install-hook. Is een app na de momentopname nieuwer, dan volgt `occ upgrade`. Dat geldt alleen voor apps. Draait de tenant een andere Nextcloud-versie dan de momentopname, dan weigert de reset voordat er iets gewist is: neem dan een nieuwe momentopname. |
+| `custom_apps/` en `data/.conduction-apps-state` | Die zijn van de install-hook. De hook doet niets zolang zijn state klopt, dus de reset legt vóór het wissen vast welke apps de live tenant anders heeft dan de momentopname. Na het terugzetten zet hij een app die later kwam aan (`occ app:enable`) en een app die live uit staat weer uit. Database, code en hook-state passen dan weer bij elkaar. Is een app na de momentopname nieuwer, dan volgt `occ upgrade`. Dat geldt alleen voor apps. Draait de tenant een andere Nextcloud-versie dan de momentopname, dan weigert de reset voordat er iets gewist is: neem dan een nieuwe momentopname. |
 | `nextcloud.log*`, `audit.log`, `conduction-apps.log` | Logs horen bij de draaiende tenant, niet bij de demo-stand. |
 
 ### Redis
@@ -157,7 +157,8 @@ hij compleet is.
 3. `nextcloud_demo_incoming` maken uit de gouden database.
 4. Vanaf hier is het onomkeerbaar. Live database wordt `..._previous`,
    incoming wordt live, previous gaat weg.
-5. Datamap leeg (behalve logs en hook-state), kopie terug.
+5. Datamap leeg (behalve logs en hook-state), kopie terug. Apps die de live
+   tenant anders had dan de momentopname, aan of uit zoals live.
 6. php-fpm herladen. `occ upgrade` als de app-code nieuwer is.
 7. Onderhoudsmodus uit. `occ memcache:distributed:clear`.
 8. Per set `occ openregister:example-set:install <set>`.

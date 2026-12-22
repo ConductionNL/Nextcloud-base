@@ -307,7 +307,11 @@ case "$*" in
     "config:system:get objectstore") [ -n "${FAKE_OBJECTSTORE:-}" ] && { echo S3; exit 0; }; exit 1 ;;
     "maintenance:mode --on") touch "$S/maintenance" ;;
     "maintenance:mode --off") rm -f "$S/maintenance" ;;
-    "app:list --output=json") echo '{"enabled":{"openregister":"2.1.41","dossiq":"0.4.53","spreed":"22.0.0"},"disabled":{"mail":"5.0.0"}}' ;;
+    "app:list --output=json")
+        if [ -f "$S/apps.json" ]; then cat "$S/apps.json"; else
+            echo '{"enabled":{"openregister":"2.1.41","dossiq":"0.4.53","spreed":"22.0.0"},"disabled":{"mail":"5.0.0"}}'
+        fi ;;
+    "app:disable "*) ;;
     "group:list --output=json") echo "${FAKE_GROUPS-{\"admin\":[\"admin\"],\"inwoners\":[],\"medewerkers\":[]}}" ;;
     "app:enable --groups="*)
         if [ -n "${FAKE_NO_GROUP_LIMIT:-}" ] && [[ "$*" == *" $FAKE_NO_GROUP_LIMIT" ]]; then
@@ -571,11 +575,13 @@ visitors_were_here
 mv "$FAKE_STATE/db/nextcloud" "$FAKE_STATE/db/nextcloud_demo_previous"
 mkdir "$FAKE_STATE/db/nextcloud_demo_incoming" && echo "demo" >"$FAKE_STATE/db/nextcloud_demo_incoming/content"
 touch "$FAKE_STATE/maintenance"
-cp "$FAKE_ROOT/var/www/demo-reset/golden/COMPLETE" "$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+jq -cn --arg id "$(cat "$FAKE_ROOT/var/www/demo-reset/golden/COMPLETE")" '{id: $id, enable: ["pipelinq"], disable: []}' \
+    >"$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
 # Zonder database faalt status.php, dus de pod is niet Ready.
 FAKE_NC_READY=False run_script reset
 check "exit 0" test "$RC" -eq 0
 check "herstelpad gekozen" grep -qF 'deze run maakt hem af' "$WORK/out"
+check "app-plan uit de marker toegepast" grep -q '^maint=1 app:enable pipelinq$' "$FAKE_STATE/occ.log"
 check "database terug" test "$(db nextcloud)" = "demo"
 check "geen previous/incoming over" test ! -d "$FAKE_STATE/db/nextcloud_demo_previous" -a ! -d "$FAKE_STATE/db/nextcloud_demo_incoming"
 check "onderhoud uit" not maint_on_now
@@ -632,7 +638,7 @@ finish
 
 start "script: golden weigert tijdens een onderbroken reset"
 golden_ready
-echo "x" >"$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
+echo '{"id":"x"}' >"$FAKE_ROOT/var/www/demo-reset/reset-in-progress"
 run_script golden
 check "exit 1" test "$RC" -eq 1
 check "melding" grep -qF 'onderbroken demo-reset' "$WORK/out"
@@ -672,6 +678,20 @@ run_script reset
 check "exit 0" test "$RC" -eq 0
 check "upgrade in onderhoud" grep -q '^maint=1 upgrade$' "$FAKE_STATE/occ.log"
 check "upgrade vóór onderhoud uit" before "maint=1 upgrade" "maintenance:mode --off"
+finish
+
+start "script: een app die na de momentopname kwam, staat na de reset aan"
+golden_ready
+visitors_were_here
+# Live: pipelinq erbij (de hook installeerde hem en schreef zijn state), spreed uit.
+echo '{"enabled":{"openregister":"2.1.41","dossiq":"0.4.53","pipelinq":"1.0.0"},"disabled":{"mail":"5.0.0","spreed":"22.0.0"}}' \
+    >"$FAKE_STATE/apps.json"
+run_script reset
+check "exit 0" test "$RC" -eq 0
+check "pipelinq aan na het terugzetten, in onderhoud" grep -q '^maint=1 app:enable pipelinq$' "$FAKE_STATE/occ.log"
+check "spreed weer uit" grep -q '^maint=1 app:disable spreed$' "$FAKE_STATE/occ.log"
+check "na de datamap, vóór onderhoud uit" before "app:enable pipelinq" "maintenance:mode --off"
+check "geen andere app aangeraakt" not grep -qE 'app:(en|dis)able (dossiq|openregister)' "$FAKE_STATE/occ.log"
 finish
 
 start "script: zonder voorbeeldsets alleen terugzetten"
