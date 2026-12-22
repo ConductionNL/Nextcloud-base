@@ -28,6 +28,7 @@ tenant:
     # met een pin-bump zodra die fix uit is.
     enabled:
       - openregister
+      - opencatalogi
       - filinq
       - thematiq
       - launchpad
@@ -49,7 +50,12 @@ tenant:
     # heeft. Elke tarball gecontroleerd op de download-URL van de hook.
     versions:
       openregister: "2.2.0-beta.5"
-      opencatalogi: "2.1.66-beta.20261211151304"
+      # opencatalogi 2.1.66-beta kan niet aan naast openregister 2.2.0-beta.5
+      # (Unknown named parameter $register in SettingsService::backfillCatalogScope:
+      # OR geeft saveObject nu een options-object). Deze dev-build werkt ermee,
+      # getest op een verse NC 35.0.4 met dezelfde pins. Naar de volgende beta
+      # zodra die van main gemaakt is.
+      opencatalogi: "2.2.0-dev.20261222082348"
       filinq: "0.2.44-unstable.20261210093840"
       thematiq: "1.3.0-beta.14"
       launchpad: "1.2.0-beta.19"
