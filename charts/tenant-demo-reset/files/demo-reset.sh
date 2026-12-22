@@ -197,10 +197,42 @@ with_retry() {
   return 1
 }
 
+# STRATEGY FILE_COPY (Postgres 15+; de vloot draait 16): een bestandskopie met
+# een checkpoint, in plaats van de hele database nog eens door de WAL te
+# schrijven. Dat scheelt een piek op de 8Gi-PVC van Postgres.
 clone_db() { # <bron> <doel> [eigenaar]
   terminate "$1"
-  sql "CREATE DATABASE \"$2\" TEMPLATE \"$1\"${3:+ OWNER \"$3\"}"
+  sql "CREATE DATABASE \"$2\" TEMPLATE \"$1\" STRATEGY FILE_COPY${3:+ OWNER \"$3\"}"
 }
+
+# ---------------------------------------------------------------------------
+# Ruimte
+# ---------------------------------------------------------------------------
+
+# Vrije ruimte in KiB op het bestandssysteem van een pad.
+free_kb() { # <nc|pg> <pad>
+  "$1" df -Pk "$2" | awk 'NR == 2 { print $4 }'
+}
+
+# Weiger vóór de onderhoudsmodus als een kopie niet past. 10% marge: een vol
+# volume kost de live tenant zijn uploads en sessies, en Postgres gaat bij een
+# volle WAL in PANIC.
+need_space() { # <wat> <nodig KiB> <vrij KiB>
+  local what="$1" need="$2" free="$3"
+  [[ "${need}" =~ ^[0-9]+$ ]] && [[ "${free}" =~ ^[0-9]+$ ]] ||
+    die "ruimte voor ${what} niet te bepalen (nodig '${need}', vrij '${free}')."
+  need=$((need + need / 10))
+  [ "${free}" -ge "${need}" ] ||
+    die "te weinig ruimte voor ${what}: nodig ${need} KiB (met 10% marge), vrij ${free} KiB."
+  log "ruimte voor ${what}: nodig ${need} KiB, vrij ${free} KiB"
+}
+
+pg_free_kb() {
+  local dir
+  dir="$(sql "SHOW data_directory")"
+  free_kb pg "${dir}"
+}
+db_size_kb() { echo $(($(sql "SELECT pg_database_size('$1')") / 1024)); }
 
 rename_db() { # <van> <naar>
   terminate "$1"
@@ -221,6 +253,7 @@ drop_db() { # <naam>; een template moet eerst geen template meer zijn
 MAINT_BY_US=0
 MARKER_BY_US=0
 DESTRUCTIVE=0
+CLEAN_INCOMING=0
 
 # Staat er zolang een reset de onderhoudsmodus vasthoudt. Zo kan een volgende
 # run zijn eigen achtergebleven onderhoudsmodus onderscheiden van die van een
@@ -272,6 +305,13 @@ on_exit() {
     fi
     if [ "${DESTRUCTIVE}" -eq 0 ] && [ "${MARKER_BY_US}" -eq 1 ] && [ "${MAINT_BY_US}" -eq 0 ]; then
       nc rm -f "${MARKER}" || true
+    fi
+    # Een halve golden-kopie neemt ruimte in naast de live tenant en de vorige
+    # momentopname; weg ermee.
+    if [ "${CLEAN_INCOMING}" -eq 1 ]; then
+      log "halve kopie opruimen: ${STORE}/incoming en ${INCOMING_DB}" >&2
+      nc rm -rf "${STORE}/incoming" || log "${STORE}/incoming opruimen mislukte; ruim hem met de hand op" >&2
+      drop_db "${INCOMING_DB}" || log "${INCOMING_DB} opruimen mislukte; ruim hem met de hand op" >&2
     fi
   fi
   exit "${rc}"
@@ -371,10 +411,16 @@ take_golden() {
   apps="$(occ app:list --output=json)"
   id="$(date -u +%Y%m%dT%H%M%SZ)"
 
+  # Tijdens het nemen staan er drie kopieën: live, de vorige momentopname en
+  # incoming. De vorige gaat pas weg als incoming compleet is.
+  need_space "de kopie van de datamap" "$(nc du -sk "${DATA}" | cut -f1)" "$(free_kb nc /var/www)"
+  need_space "de kopie van database ${LIVE_DB}" "$(db_size_kb "${LIVE_DB}")" "$(pg_free_kb)"
+
   maint_on
   wait_for_cron
 
   log "database ${LIVE_DB} kopiëren naar ${INCOMING_DB}"
+  CLEAN_INCOMING=1
   drop_db "${INCOMING_DB}"
   with_retry clone_db "${LIVE_DB}" "${INCOMING_DB}"
 
@@ -397,6 +443,7 @@ tar -cf - --exclude=./nextcloud.log --exclude='./nextcloud.log.*' --exclude=./au
   # database en een map achter die van verschillende momenten zijn maar
   # geldig lijken.
   log "momentopname ${id} wordt de gouden"
+  CLEAN_INCOMING=0
   nc rm -f "${STORE}/golden/COMPLETE"
   drop_db "${GOLDEN_DB}"
   with_retry rename_db "${INCOMING_DB}" "${GOLDEN_DB}"
@@ -568,6 +615,14 @@ reset_to_golden() {
     plan="$(app_plan "${manifest}")"
   fi
   check_app_plan "${plan}"
+
+  # Postgres: incoming naast live en de momentopname. Datamap: de live inhoud
+  # gaat eerst weg, dus de kopie past als vrij plus live genoeg is.
+  local live_kb
+  live_kb="$(nc du -sk "${DATA}" | cut -f1)"
+  need_space "de database uit de momentopname" "$(db_size_kb "${GOLDEN_DB}")" "$(pg_free_kb)"
+  need_space "de datamap uit de momentopname" "$(nc du -sk "${STORE}/golden/data" | cut -f1)" \
+    "$(($(free_kb nc /var/www) + ${live_kb:-0}))"
   log "momentopname ${golden_id} terugzetten"
 
   if [ "${RECOVERY}" -eq 1 ]; then

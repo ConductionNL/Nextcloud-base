@@ -239,9 +239,16 @@ kubectl exec -n "$NS" nextcloud-postgresql-0 -c postgresql -- sh -c \
   als de credential-refresh CronJob in cluster-infra.
 - **De AppProject `nextcloud-platform`** staat Role en RoleBinding al toe
   (sinds 2026-08-07) en CronJob via `batch`. Geen wijziging nodig.
-- **Ruimte in Postgres.** Tijdens een reset staan er drie kopieën van de
-  database: gouden, live en incoming. De PVC is 8Gi.
-- **Ruimte op de Nextcloud-PVC.** De datamap staat er twee keer op.
+- **Ruimte in Postgres.** Tijdens een reset en tijdens het nemen van een
+  momentopname staan er drie kopieën van de database: gouden, live en
+  incoming. De PVC is 8Gi. De kopie gebruikt `STRATEGY FILE_COPY`, zodat hij
+  niet ook nog door de WAL gaat.
+- **Ruimte op de Nextcloud-PVC.** Normaal staat de datamap er twee keer op
+  (live en de momentopname). Tijdens het nemen van een momentopname drie keer:
+  live, de vorige momentopname en de nieuwe. Beide Jobs meten vooraf (`du`
+  tegen `df`, en `pg_database_size` tegen `df` in de Postgres-pod) en stoppen
+  met 10% marge te weinig vóór de onderhoudsmodus. Een mislukte kopie wordt
+  opgeruimd.
 
 ## Grenzen
 

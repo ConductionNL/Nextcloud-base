@@ -245,6 +245,10 @@ done
 shift
 case "$container" in
 postgresql)
+    if [ "$1" = "df" ]; then
+        printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/pg 8388608 0 %s 0%% /bitnami\n' "${FAKE_PG_DF_KB-8000000}"
+        exit 0
+    fi
     if [ "$1" = "printenv" ]; then
         case "$2" in POSTGRES_DATABASE) echo nextcloud ;; POSTGRES_USER) echo nextcloud ;; *) exit 1 ;; esac
         exit 0
@@ -277,6 +281,16 @@ nextcloud)
     ;;
 *) echo "nep-kubectl: onbekende container '$container'" >&2; exit 1 ;;
 esac
+EOF
+
+# df -Pk <pad> in de Nextcloud-container: met FAKE_DF_KB een vaste vrije ruimte.
+cat >"$STUBS/df" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${FAKE_DF_KB:-}" ]; then
+    printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/nc 52428800 0 %s 0%% /var/www\n' "$FAKE_DF_KB"
+    exit 0
+fi
+exec /bin/df "$@"
 EOF
 
 # su -p www-data -s /bin/sh -c "<cmd>": draai <cmd> met dezelfde omgeving.
@@ -363,6 +377,11 @@ elif [[ "$q" =~ datname\ =\ \'([a-z_]+)\'$ ]] && [[ "$q" == *shobj_description* 
     cat "$S/${BASH_REMATCH[1]}/comment" 2>/dev/null; exit 0
 elif [[ "$q" == *pg_size_pretty* ]]; then
     echo "8 MB"
+elif [[ "$q" =~ ^SELECT\ pg_database_size\(\'([a-z_]+)\'\)$ ]]; then
+    [ -d "$S/${BASH_REMATCH[1]}" ] || { echo "ERROR: database bestaat niet" >&2; exit 1; }
+    echo "${FAKE_DB_BYTES-8388608}"
+elif [ "$q" = "SHOW data_directory" ]; then
+    echo /bitnami/postgresql/data
 else
     echo "fake-sql: onbekend: $q" >&2; exit 1
 fi
@@ -396,7 +415,7 @@ new_tenant() {
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
         FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY FAKE_UPGRADE_DURING_RESET \
-        FAKE_SLEEP_EXEC
+        FAKE_SLEEP_EXEC FAKE_DF_KB FAKE_PG_DF_KB FAKE_DB_BYTES
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -482,6 +501,45 @@ finish
 
 start "chart: terminationGracePeriodSeconds voor on_exit"
 check "grace period gezet" test "$(yq 'select(.kind == "CronJob" and .metadata.name == "demo-reset") | .spec.jobTemplate.spec.template.spec.terminationGracePeriodSeconds' "$WORK/on.yaml")" = "120"
+finish
+
+start "script: golden weigert vóór onderhoud als de datamap of database niet past"
+new_tenant
+FAKE_DF_KB=1 run_script golden
+check "exit 1" test "$RC" -eq 1
+check "melding datamap" grep -qF 'te weinig ruimte voor de kopie van de datamap' "$WORK/out"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+check "geen incoming-map" test ! -e "$FAKE_ROOT/var/www/demo-reset/incoming"
+new_tenant
+FAKE_PG_DF_KB=1 run_script golden
+check "postgres: exit 1" test "$RC" -eq 1
+check "postgres: melding" grep -qF 'te weinig ruimte voor de kopie van database nextcloud' "$WORK/out"
+check "postgres: nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+finish
+
+start "script: een mislukte golden-kopie ruimt incoming op"
+new_tenant
+FAKE_FAIL_EXEC='tar -cf' run_script golden
+check "exit 1" test "$RC" -eq 1
+check "incoming-map weg" test ! -e "$FAKE_ROOT/var/www/demo-reset/incoming"
+check "incoming-database weg" test ! -d "$FAKE_STATE/db/nextcloud_demo_incoming"
+check "onderhoud uit" not maint_on_now
+check "kopie met STRATEGY FILE_COPY" grep -q 'TEMPLATE "nextcloud" STRATEGY FILE_COPY' "$FAKE_STATE/sql.log"
+finish
+
+start "script: reset weigert vóór onderhoud als de momentopname niet past"
+golden_ready
+visitors_were_here
+FAKE_PG_DF_KB=1 run_script reset
+check "exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'te weinig ruimte voor de database uit de momentopname' "$WORK/out"
+check "database onaangeroerd" test "$(db nextcloud)" = "bezoekers"
+check "nooit onderhoud aangezet" not grep -q 'maintenance:mode --on' "$FAKE_STATE/occ.log"
+# De momentopname is groter dan wat er live staat; vrij is niets.
+head -c 400000 /dev/zero >"$FAKE_ROOT/var/www/demo-reset/golden/data/sanne/files/groot.bin"
+FAKE_DF_KB=0 FAKE_DB_BYTES=1 run_script reset
+check "datamap: exit 1" test "$RC" -eq 1
+check "datamap: melding" grep -qF 'te weinig ruimte voor de datamap uit de momentopname' "$WORK/out"
 finish
 
 start "script: golden weigert als de tenant al in onderhoud staat"
