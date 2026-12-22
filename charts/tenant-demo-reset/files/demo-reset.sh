@@ -77,8 +77,16 @@ readonly DATA="/var/www/html/data"
 readonly OCC="php /var/www/html/occ"
 
 log() { printf '%s demo-reset %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${MODE}" "$*"; }
+# WIPED wordt 1 bij de eerste onomkeerbare stap van een reset (en in een
+# herstelrun) en daarna nooit meer 0. Tot dan eindigt elke FOUT van een reset
+# op "Er is niets gewist.": daar zoekt het runbook op.
+WIPED=0
 die() {
-  log "FOUT: $*" >&2
+  local msg="$*"
+  if [ "${MODE}" = "reset" ] && [ "${WIPED}" -eq 0 ] && [[ "${msg}" != *"Er is niets gewist." ]]; then
+    msg="${msg} Er is niets gewist."
+  fi
+  log "FOUT: ${msg}" >&2
   exit 1
 }
 
@@ -97,7 +105,7 @@ require CONFIRM_WIPE
 # herhalen. De validator en de chart toetsen dit ook; hier nog een keer, omdat
 # dit de laatste plek is vóór het wissen.
 [ "${CONFIRM_WIPE}" = "${TENANT_NAME}" ] ||
-  die "confirmWipe '${CONFIRM_WIPE}' is niet de tenantnaam '${TENANT_NAME}'. Er wordt niets gewist."
+  die "confirmWipe '${CONFIRM_WIPE}' is niet de tenantnaam '${TENANT_NAME}'."
 
 readonly NS="${POD_NAMESPACE}"
 readonly STATUS_URL="${STATUS_URL:-http://nextcloud.${NS}.svc.cluster.local:8080/status.php}"
@@ -334,7 +342,7 @@ OWN_RUNS="$("${KUBECTL}" get pods -n "${NS}" -l app.kubernetes.io/name=tenant-de
   --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}')"
 read -r -a own_runs <<<"${OWN_RUNS}"
 [ "${#own_runs[@]}" -le 1 ] ||
-  die "er loopt al een andere demo-reset-Job (${OWN_RUNS}). Er is niets veranderd."
+  die "er loopt al een andere demo-reset-Job (${OWN_RUNS})."
 
 NC_INFO="$(one_pod 'app.kubernetes.io/name=nextcloud,app.kubernetes.io/component=app' nextcloud)"
 PG_INFO="$(one_pod 'app.kubernetes.io/name=postgresql,app.kubernetes.io/component=primary' postgresql)"
@@ -379,6 +387,7 @@ if ! db_exists "${LIVE_DB}"; then
   [ "${MODE}" = "reset" ] && [ -n "${IN_PROGRESS}" ] ||
     die "database ${LIVE_DB} bestaat niet en er is geen onderbroken demo-reset (${MARKER} ontbreekt). Deze Job herstelt dat niet; zie docs/DEMO-RESET.md."
   RECOVERY=1
+  WIPED=1
   log "database ${LIVE_DB} ontbreekt en ${MARKER} staat er: een vorige reset stopte tijdens de wissel; deze run maakt hem af"
 fi
 
@@ -395,7 +404,7 @@ if [ "${RECOVERY}" -eq 0 ]; then
   # (primary objectstore), dan zou een teruggezette database naar objecten
   # wijzen die er niet meer zijn. Dan stoppen in plaats van half werk.
   if occ config:system:get objectstore >/dev/null 2>&1; then
-    die "deze tenant heeft een S3 primary objectstore. demo-reset zet alleen een lokale datamap terug; er is niets gewist."
+    die "deze tenant heeft een S3 primary objectstore. demo-reset zet alleen een lokale datamap terug."
   fi
 fi
 
@@ -673,6 +682,7 @@ reset_to_golden() {
 
   # Vanaf hier is de bezoekersstaat weg zodra het lukt, en half als het faalt.
   DESTRUCTIVE=1
+  WIPED=1
   drop_db "${PREVIOUS_DB}"
   if db_exists "${LIVE_DB}"; then
     with_retry rename_db "${LIVE_DB}" "${PREVIOUS_DB}"

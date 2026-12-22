@@ -856,6 +856,7 @@ golden_ready
 FAKE_NC_PODS="nextcloud-a nextcloud-b" run_script reset
 check "exit 1" test "$RC" -eq 1
 check "melding" grep -qF 'precies één draaiende nextcloud-pod' "$WORK/out"
+check "melding eindigt op 'Er is niets gewist.'" grep -qE 'FOUT: verwacht precies één draaiende nextcloud-pod.*\. Er is niets gewist\.$' "$WORK/out"
 FAKE_NC_PODS="" run_script reset
 check "geen pod: exit 1" test "$RC" -eq 1
 finish
@@ -891,6 +892,17 @@ FAKE_FAIL_OCC='openregister:example-set:install' LIMITAPPS="dossiq" LIMITEXCEPT=
 check "exit 1" test "$RC" -eq 1
 check "limitApps draaide toch" grep -q '^maint=0 app:enable --groups=admin --groups=medewerkers dossiq$' "$FAKE_STATE/occ.log"
 check "melding" grep -qF 'een voorbeeldset of limitApps faalde' "$WORK/out"
+finish
+
+start "script: elke FOUT vóór het wissen eindigt op 'Er is niets gewist.', erna niet"
+golden_ready
+FAKE_OWN_PODS="demo-reset-a demo-reset-golden-b" run_script reset
+check "andere Job" grep -qE 'FOUT: .*\. Er is niets gewist\.$' "$WORK/out"
+FAKE_OBJECTSTORE=1 run_script reset
+check "S3 eindigt op de marker" grep -qE 'FOUT: .*S3.*\. Er is niets gewist\.$' "$WORK/out"
+FAKE_FAIL_EXEC='cp -a' run_script reset
+check "na het wissen geen 'Er is niets gewist.'" not grep -qF 'Er is niets gewist.' "$WORK/out"
+check "na het wissen wel BLIJFT AAN" grep -qF 'BLIJFT AAN' "$WORK/out"
 finish
 
 start "script: zonder limitApps geen groepsstap"

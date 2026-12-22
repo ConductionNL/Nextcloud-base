@@ -190,7 +190,7 @@ kubectl exec -n "$NS" deploy/nextcloud -c nextcloud -- cat /var/www/demo-reset/l
 
 | Waar het faalt | Wat je ziet | Wat je doet |
 |---|---|---|
-| Bij een controle (stap 1) | Job `Failed`, melding eindigt op "Er is niets gewist." | De oorzaak staat in de melding. De tenant draait door. |
+| Bij een controle (stap 1) | Job `Failed`; elke FOUT-regel van een reset vóór stap 4 eindigt op "Er is niets gewist.", en de log bevat geen "BLIJFT AAN". | De oorzaak staat in de FOUT-regel. De tenant draait door. |
 | Vóór stap 4 | "onderhoudsmodus gaat weer uit" | Niets; de tenant draait door zoals hij was. Dat geldt ook als de Job wordt gestopt (deadline, eviction, drain): het script vangt SIGTERM en heeft 120 s om de onderhoudsmodus uit te zetten. Alleen een SIGKILL zonder SIGTERM laat hem aan; zet hem dan met de hand uit. |
 | Ná stap 4 | "de onderhoudsmodus BLIJFT AAN" | Start de reset opnieuw, zie hieronder. De momentopname is niet aangeraakt. |
 | Bij het laden van een set (stap 8) | Job `Failed`, tenant in de lucht op de momentopname | Lees de occ-uitvoer in de log. Datums staan op de momentopname tot de volgende run. |
