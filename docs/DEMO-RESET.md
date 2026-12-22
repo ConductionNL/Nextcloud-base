@@ -284,16 +284,35 @@ Application `nc-<tenant>-demo-reset` valt dan weg, en omdat deze ApplicationSet
 geen `preserveResourcesOnDeletion` heeft, haalt Argo de CronJobs, de rechten en
 de ConfigMap mee weg. Er blijft geen CronJob achter die nog wist.
 
-Wat Argo niet kent en dus laat staan, is de momentopname zelf: de database en de
-map. Die ruimt een mens op:
+Wat Argo niet kent en dus laat staan, is de momentopname zelf: de map en de
+databases. Behalve `<db>_demo_golden` kan een mislukte run `<db>_demo_incoming`
+(een volle kopie) en `<db>_demo_previous` achterlaten. `<db>` is
+`POSTGRES_DATABASE` van de Postgres-pod, meestal `nextcloud`. Die ruimt een mens
+op. Het wachtwoord komt uit het bestand of uit de env, net als in het script:
 
 ```bash
 NS=zuiddrecht-prod
 kubectl get cronjob -n "$NS" -l app.kubernetes.io/name=tenant-demo-reset   # moet leeg zijn
 kubectl exec -n "$NS" deploy/nextcloud -c nextcloud -- rm -rf /var/www/demo-reset
-kubectl exec -n "$NS" nextcloud-postgresql-0 -c postgresql -- sh -c \
-  'PGPASSWORD="$(cat "$POSTGRES_POSTGRES_PASSWORD_FILE")" psql -h 127.0.0.1 -U postgres -d postgres \
-   -c "ALTER DATABASE nextcloud_demo_golden WITH IS_TEMPLATE false" -c "DROP DATABASE nextcloud_demo_golden"'
+
+PSQL='PGPASSWORD="${POSTGRES_POSTGRES_PASSWORD:-$(cat "${POSTGRES_POSTGRES_PASSWORD_FILE}")}" exec psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres'
+
+# Eerst kijken wat er staat. Bestaat de live database (nextcloud) NIET, stop dan:
+# dan is _demo_previous de laatste kopie van de tenant (zie "Als het misgaat").
+kubectl exec -i -n "$NS" nextcloud-postgresql-0 -c postgresql -- sh -c "$PSQL" <<'SQL'
+SELECT datname FROM pg_database WHERE datname LIKE 'nextcloud%' ORDER BY 1;
+SQL
+
+kubectl exec -i -n "$NS" nextcloud-postgresql-0 -c postgresql -- sh -c "$PSQL" <<'SQL'
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_database WHERE datname = 'nextcloud_demo_golden') THEN
+    EXECUTE 'ALTER DATABASE nextcloud_demo_golden WITH IS_TEMPLATE false';
+  END IF;
+END $$;
+DROP DATABASE IF EXISTS nextcloud_demo_golden WITH (FORCE);
+DROP DATABASE IF EXISTS nextcloud_demo_incoming WITH (FORCE);
+DROP DATABASE IF EXISTS nextcloud_demo_previous WITH (FORCE);
+SQL
 ```
 
 ## Voorwaarden op het cluster
