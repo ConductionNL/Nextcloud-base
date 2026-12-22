@@ -23,14 +23,15 @@ vloot levert hij niets op. De bestaande `nc-<tenant>`-Applications veranderen
 niet; zie de toelichting in de ApplicationSet voor waarom dit geen vierde
 source is.
 
-De chart levert vijf dingen:
+De chart levert zeven resources:
 
 | Resource | Wat |
 |---|---|
 | ServiceAccount, Role, RoleBinding `demo-reset` | Pods vinden en er een commando in starten (`pods` get/list, `pods/exec`). Niets buiten de namespace. Dat is wel secret-lezen: exec in de Postgres-primary en in de Nextcloud-container geeft het superuser-wachtwoord en de database-, Redis- en S3-gegevens. Behandel dit token als tier-0 voor de tenant. |
 | ConfigMap `demo-reset-script` | Het script, `charts/tenant-demo-reset/files/demo-reset.sh`. |
 | CronJob `demo-reset` | De nachtelijke reset. Standaard 01:30 Europe/Amsterdam: in winter en zomer vóór het onderhoudsvenster van Nextcloud (03:00 tot 07:00 UTC). |
-| CronJob `demo-reset-golden` | De momentopname. Draait nooit vanzelf; een mens vuurt hem af. |
+| CronJob `demo-reset-golden` | De momentopname. Draait nooit vanzelf; een platform-admin vuurt hem af. |
+| NetworkPolicy `demo-reset-egress` | De Job-pods bereiken alleen DNS, de API-server en de Nextcloud-pods. |
 
 De Job doet alles via `kubectl exec` in de pods die er al staan. occ draait in
 de Nextcloud-container, psql in de Postgres-container. Zo draaien ze altijd in
@@ -233,7 +234,9 @@ dat is geen stand die deze component maakt.
 De reset met de hand starten:
 
 ```bash
-kubectl create job -n "$NS" --from=cronjob/demo-reset "demo-reset-handmatig-$(date +%Y%m%d%H%M)"
+JOB="demo-reset-handmatig-$(date +%Y%m%d%H%M)"
+kubectl create job -n "$NS" --from=cronjob/demo-reset "$JOB"
+kubectl logs -n "$NS" -f "job/$JOB"
 ```
 
 Tijdsbudget: `activeDeadlineSeconds` is 3600. Het wachten op `cron.php` duurt

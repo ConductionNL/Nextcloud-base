@@ -16,7 +16,8 @@ Guardrails voor agents in deze repo, per het handboek-formaat
 | Frontend-blok (`tenant.frontend:`): nieuw toevoegen **voorstel-eerst**, bestaand wijzigen autonoom | zie creatie-regel | gewenste staat in het bestand; gelijke staat → geen diff | verify hier én react-base `./scripts/verify.sh` (vloot-render) |
 | Tenant-waarden wijzigen (resources, apps, phpMemoryLimit) | autonoom | idem (declaratief bestand) | verify groen; render-diff tonen bij twijfel |
 | `tenant.components.demoReset` aanzetten (wist de tenant elke nacht) | **voorstel-eerst** | declaratief; `confirmWipe` moet de tenantnaam zijn | verify groen; DEMO-RESET.md |
-| Gouden momentopname nemen of een demo-reset met de hand starten (`kubectl create job --from=cronjob/...`) | mens-vereist | ja; zelfde momentopname, zelfde uitkomst | agent zet het commando klaar; mens voert uit; DEMO-RESET.md |
+| Gouden momentopname nemen (`demo-reset-golden`, met de annotatie `demo-reset/requested-by`) | mens-vereist (platform-admin) | **nee**: elke run legt de stand van dat moment vast onder een nieuw id en vervangt de vorige momentopname | agent zet het commando klaar; mens voert uit; DEMO-RESET.md |
+| Een demo-reset met de hand starten (`kubectl create job --from=cronjob/demo-reset ...`) | mens-vereist | ja; zelfde momentopname, zelfde uitkomst | agent zet het commando klaar; mens voert uit; DEMO-RESET.md |
 | Docs bijwerken (zelfde wijziging als de code) | autonoom | tekstueel; front-matter `last_reviewed` bijwerken | docs-contract-gate |
 | Tenant-bestand verwijderen | mens-vereist | n.v.t. (voorbereiding is een diff) | agent bereidt voor; mens beslist + pusht; REMOVING-TENANT.md |
 | Secrets aanmaken (`create-tenant-secret.sh`, kubectl create secret) | mens-vereist | scripts zijn idempotent, maar secret-handling blijft mensenwerk | mens draait; agent mag het commando klaarzetten |
