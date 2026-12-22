@@ -717,6 +717,11 @@ validate_demo_reset() {
         log_error "$file: tenant.components.demoReset.exampleSets moet een lijst zijn."
         has_error=1
     elif [ "$sets_type" = "!!seq" ]; then
+        # yq drukt ~ af als 'null', en dat past op het naampatroon.
+        if [ "$(yq eval "[$base.exampleSets[] | select(type != \"!!str\")] | length" "$file" 2>/dev/null)" != "0" ]; then
+            log_error "$file: tenant.components.demoReset.exampleSets bevat een lege waarde (~) of iets anders dan tekst."
+            has_error=1
+        fi
         while IFS= read -r set_id; do
             set_count=$((set_count + 1))
             if ! [[ "$set_id" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
@@ -769,6 +774,10 @@ validate_demo_reset() {
                 log_error "$file: tenant.components.demoReset.limitApps.$list_key moet een lijst zijn."
                 has_error=1
                 continue
+            fi
+            if [ "$list_type" = "!!seq" ] && [ "$(yq eval "[$base.limitApps.${list_key}[] | select(type != \"!!str\")] | length" "$file" 2>/dev/null)" != "0" ]; then
+                log_error "$file: tenant.components.demoReset.limitApps.$list_key bevat een lege waarde (~) of iets anders dan tekst."
+                has_error=1
             fi
             while IFS= read -r item; do
                 [ -z "$item" ] && continue
