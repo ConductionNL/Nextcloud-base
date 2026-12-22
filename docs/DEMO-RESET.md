@@ -171,7 +171,9 @@ kubectl logs -n "$NS" -f "job/$JOB"
 
 De tenant staat een paar minuten in onderhoudsmodus. De Job weigert als de
 tenant al in onderhoud staat. Een nieuwe momentopname vervangt de vorige pas als
-hij compleet is.
+hij compleet is. Faalt de wissel zelf (de vorige is dan al ongeldig gemaakt en
+weggegooid), dan is er geen momentopname meer; de nachtelijke reset stopt dan
+zonder te wissen ("COMPLETE ontbreekt") tot je een nieuwe neemt.
 
 ## Wat er 's nachts gebeurt
 
