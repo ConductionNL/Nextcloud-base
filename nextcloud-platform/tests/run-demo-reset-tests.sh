@@ -312,10 +312,13 @@ echo "$*" >>"$S/kubectl.log"
 if [ "$1" = "get" ]; then
     case "$*" in
         *"app.kubernetes.io/name=tenant-demo-reset"*) echo -n "${FAKE_OWN_PODS-demo-reset-job-x}" ;;
+        *"batch.kubernetes.io/job-name"*)
+            n="$(cat "$S/cronjob-pods" 2>/dev/null || echo 0)"
+            [ "$n" -gt 0 ] && { echo -n "nextcloud-cron-123"; echo $((n - 1)) >"$S/cronjob-pods"; } ;;
         *"app.kubernetes.io/name=nextcloud,"*)
             for p in ${FAKE_NC_PODS-nextcloud-abc}; do printf '%s %s\n' "$p" "${FAKE_NC_READY-True}"; done ;;
         *"app.kubernetes.io/name=postgresql,"*) printf 'nextcloud-postgresql-0 %s\n' "${FAKE_PG_READY-True}" ;;
-        *"{.spec.containers[*].name}"*) echo -n "nextcloud nextcloud-nginx nextcloud-cron" ;;
+        *"{.spec.containers[*].name}"*) echo -n "${FAKE_CONTAINERS-nextcloud nextcloud-nginx nextcloud-cron}" ;;
         *) echo "nep-kubectl: onbekende get: $*" >&2; exit 1 ;;
     esac
     exit 0
@@ -517,7 +520,7 @@ new_tenant() {
     : >"$FAKE_STATE/occ.log"
     unset FAKE_FAIL_EXEC FAKE_FAIL_OCC FAKE_FAIL_SQL FAKE_OBJECTSTORE FAKE_INSTANCEID FAKE_OWN_PODS FAKE_NC_PODS \
         FAKE_GROUPS FAKE_NO_GROUP_LIMIT FAKE_NC_VERSION FAKE_NC_READY FAKE_PG_READY FAKE_UPGRADE_DURING_RESET \
-        FAKE_OBJECTSTORE_ERROR FAKE_MULTIBUCKET FAKE_SLEEP_EXEC FAKE_DF_KB FAKE_PG_DF_KB FAKE_DB_BYTES FAKE_APP_PASSWORDS FAKE_OAUTH_CLIENTS
+        FAKE_OBJECTSTORE_ERROR FAKE_MULTIBUCKET FAKE_CONTAINERS FAKE_SLEEP_EXEC FAKE_DF_KB FAKE_PG_DF_KB FAKE_DB_BYTES FAKE_APP_PASSWORDS FAKE_OAUTH_CLIENTS
 }
 
 # Bezoekers doen dingen: database anders, een upload, een verwijderd bestand,
@@ -704,6 +707,20 @@ golden_env() { yq -o=json -I=0 "select(.kind == \"CronJob\" and .metadata.name =
 check "REQUESTED_BY uit de annotatie" test "$(golden_env demo-reset-golden)" = "\"metadata.annotations['demo-reset/requested-by']\""
 check "tenant-operator mag de CronJob-acties niet" grep -qF 'p, proj:nextcloud-platform:tenant-operator, applications, action/batch/CronJob/*, nextcloud-platform/*-demo-reset, deny' \
     "$REPO_ROOT/nextcloud-platform/argo/projects/nextcloud-platform.yaml"
+finish
+
+start "script: zonder cron-sidecar WARN en wachten op een cron-Job-pod"
+golden_ready
+echo 2 >"$FAKE_STATE/cronjob-pods"
+FAKE_CONTAINERS="nextcloud nextcloud-nginx" run_script reset
+check "exit 0" test "$RC" -eq 0
+check "WARN" grep -qF 'WARN: geen nextcloud-cron-container' "$WORK/out"
+check "gewacht op de cron-Job" test "$(cat "$FAKE_STATE/cronjob-pods")" = "0"
+check "gewacht vóór de wissel" grep -qF 'cron-Job-pod loopt nog' "$WORK/out"
+echo 9 >"$FAKE_STATE/cronjob-pods"
+FAKE_CONTAINERS="nextcloud" run_script reset
+check "blijft lopen: exit 1" test "$RC" -eq 1
+check "blijft lopen: onderhoud weer uit" not maint_on_now
 finish
 
 start "script: golden weigert als de tenant al in onderhoud staat"

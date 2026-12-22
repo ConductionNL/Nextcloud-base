@@ -297,8 +297,17 @@ wait_for_cron() {
   local containers i n
   containers="$("${KUBECTL}" get pod -n "${NS}" "${NC_POD}" -o jsonpath='{.spec.containers[*].name}')"
   if [[ " ${containers} " != *" nextcloud-cron "* ]]; then
-    log "geen nextcloud-cron-container in de pod, niets om op te wachten"
-    return 0
+    # Draait cron als losse Kubernetes-CronJob (cronjob.type in de chart), dan
+    # loopt cron.php in een eigen pod. Op die pods wachten.
+    log "WARN: geen nextcloud-cron-container in ${NC_POD}; wachten op draaiende pods van een Nextcloud-cron-Job" >&2
+    for ((i = 1; i <= CRON_WAIT_TRIES; i++)); do
+      n="$("${KUBECTL}" get pods -n "${NS}" -l 'app.kubernetes.io/name=nextcloud,batch.kubernetes.io/job-name' \
+        --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}')"
+      [ -z "${n// /}" ] && return 0
+      [ "${i}" -eq 1 ] && log "cron-Job-pod loopt nog (${n}), wachten"
+      sleep "${WAIT_STEP}"
+    done
+    die "een Nextcloud-cron-Job loopt na ${CRON_WAIT_TRIES} pogingen nog steeds."
   fi
   for ((i = 1; i <= CRON_WAIT_TRIES; i++)); do
     n="$("${KUBECTL}" exec -n "${NS}" "${NC_POD}" -c nextcloud-cron -- \
