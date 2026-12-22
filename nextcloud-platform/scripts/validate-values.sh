@@ -780,8 +780,10 @@ validate_demo_reset() {
         fi
     fi
 
-    # Wat alleen telt als hij echt aan staat.
-    if [ "$enabled" = "true" ] && [ "$enabled_type" = "!!bool" ]; then
+    # Wat alleen telt als hij echt aan staat. yq typeert `True` en `TRUE` als
+    # !!bool maar drukt de bron-tekst af; Argo leest ze als true en de selector
+    # matcht. Daarom kleine letters vóór de vergelijking.
+    if [ "$enabled_type" = "!!bool" ] && [ "${enabled,,}" = "true" ]; then
         local name confirm db canary
         name=$(yq eval '.tenant.name' "$file" 2>/dev/null)
         confirm=$(yq eval "$base.confirmWipe // \"\"" "$file" 2>/dev/null)
@@ -797,7 +799,7 @@ validate_demo_reset() {
         fi
 
         canary=$(yq eval '.tenant.canary // false' "$file" 2>/dev/null)
-        if [ "$canary" = "true" ]; then
+        if [ "${canary,,}" = "true" ]; then
             log_error "$file: tenant.components.demoReset kan niet op een tenant met tenant.canary: true. Die zet de bestanden in S3 (canary-overrides.yaml) en demo-reset zet alleen een lokale datamap terug."
             has_error=1
         fi
