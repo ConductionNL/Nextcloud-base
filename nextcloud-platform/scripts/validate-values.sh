@@ -664,13 +664,26 @@ validate_demo_reset() {
     local base='.tenant.components.demoReset'
     local has_error=0
 
-    if [ "$(yq eval '.tenant.components | type' "$file" 2>/dev/null)" = "!!null" ]; then
+    # Een scalar of lijst laat `keys` falen, en dan zag check_allowed_keys
+    # niets: stil geaccepteerd terwijl niets het leest.
+    local comp_type dr_type
+    comp_type=$(yq eval '.tenant.components | type' "$file" 2>/dev/null)
+    if [ "$comp_type" = "!!null" ]; then
         return 0
+    fi
+    if [ "$comp_type" != "!!map" ]; then
+        log_error "$file: tenant.components moet een map zijn (bv. 'demoReset: {...}'), niet $comp_type."
+        return 1
     fi
     check_allowed_keys "$file" '.tenant.components' 'tenant.components' "${COMPONENT_KEYS[@]}" || has_error=1
 
-    if [ "$(yq eval "$base | type" "$file" 2>/dev/null)" = "!!null" ]; then
+    dr_type=$(yq eval "$base | type" "$file" 2>/dev/null)
+    if [ "$dr_type" = "!!null" ]; then
         return $has_error
+    fi
+    if [ "$dr_type" != "!!map" ]; then
+        log_error "$file: tenant.components.demoReset moet een map zijn met minstens 'enabled', niet $dr_type."
+        return 1
     fi
     check_allowed_keys "$file" "$base" 'tenant.components.demoReset' "${DEMO_RESET_KEYS[@]}" || has_error=1
 
