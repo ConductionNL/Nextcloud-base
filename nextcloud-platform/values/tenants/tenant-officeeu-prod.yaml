@@ -1,0 +1,31 @@
+---
+# officeeu-prod: demo-werkplek voor office.eu op officeeu.commonground.nu.
+# Bestanden plus Nextcloud Office (Euro-Office) op de gedeelde demo-server
+# (mode: shared, zie docs/DOCUMENT-SERVER.md). Files is een kern-app en staat
+# altijd aan; hij hoort niet in apps.enabled (de install-hook zou hem proberen
+# te installeren).
+image:
+  # eurooffice 11.x vraagt Nextcloud 33 t/m 36; de vloot draait 32. Dezelfde
+  # gepinde image als tenant-live-prod.
+  tag: "35.0.4-fpm@sha256:fdde04203ecba97ea23fd1bd09a1f4630a921ce4628d839a37de75d93dc59300"
+tenant:
+  name: officeeu-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  secrets:
+    managed: true
+  frontend:
+    enabled: false
+  apps:
+    enabled:
+      - eurooffice
+      - thematiq
+    versions:
+      # 1.3.0-beta.14 ondersteunt Nextcloud 32 t/m 35 en bevat de token-set
+      # officeeu. eurooffice komt ongepind uit de app store (11.0.7).
+      thematiq: "1.3.0-beta.14"
+  components:
+    documentServer:
+      enabled: true
+      mode: shared
