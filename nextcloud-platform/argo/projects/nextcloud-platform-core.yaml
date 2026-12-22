@@ -65,6 +65,12 @@ spec:
       kind: ClusterSecretStore
     - group: generators.external-secrets.io
       kind: ClusterGenerator
+    # platform/demo-reset-admission: bindt de ServiceAccount demo-reset aan de
+    # Jobs van charts/tenant-demo-reset.
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
 
   # No namespaceResourceBlacklist here: ResourceQuota/LimitRange ARE permitted,
   # because the platform `policies` app must manage them. The tenant guardrail

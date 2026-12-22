@@ -29,6 +29,11 @@ spec:
           - component: postgres
             path: nextcloud-platform/platform/postgres
             wave: "-4"
+          # Eigen Application: ValidatingAdmissionPolicy v1 vraagt Kubernetes
+          # 1.30+, en dan faalt op een ouder cluster alleen deze.
+          - component: demo-reset-admission
+            path: nextcloud-platform/platform/demo-reset-admission
+            wave: "-1"
   template:
     metadata:
       name: platform-{{component}}

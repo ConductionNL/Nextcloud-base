@@ -276,6 +276,16 @@ kubectl exec -n "$NS" nextcloud-postgresql-0 -c postgresql -- sh -c \
   (`charts/tenant-demo-reset/values.yaml`), moet te pullen zijn. Het is
   hetzelfde image als de credential-refresh CronJob in cluster-infra. Een
   nieuwe versie is een nieuwe tag plus digest in die values.
+- **Kubernetes 1.30 of nieuwer** voor de admission policy
+  `nextcloud-platform/platform/demo-reset-admission` (ValidatingAdmissionPolicy
+  v1). Die geeft de ServiceAccount `demo-reset` alleen aan pods van een Job van
+  deze chart, met het gepinde image en het script als commando. Het is een eigen
+  Application (`platform-demo-reset-admission`); op een ouder cluster faalt
+  alleen die. Wijzig je image of digest in de chart, dan ook in die policy (de
+  tests toetsen dat ze gelijk zijn).
+- **Een CNI die NetworkPolicies afdwingt.** De chart levert
+  `demo-reset-egress`: de Job-pods mogen alleen DNS, de API-server (443, 6443)
+  en de Nextcloud-pods bereiken.
 - **De AppProject `nextcloud-platform`** staat Role en RoleBinding al toe
   (sinds 2026-08-07) en CronJob via `batch`. Geen wijziging nodig.
 - **Ruimte in Postgres.** Tijdens een reset en tijdens het nemen van een

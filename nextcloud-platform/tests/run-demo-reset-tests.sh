@@ -8,7 +8,7 @@
 #
 # Drie delen:
 #
-#   chart        helm template: uit = leeg, aan = zes geldige resources
+#   chart        helm template: uit = leeg, aan = zeven geldige resources
 #                (kubeconform -strict), een verkeerde confirmWipe rendert niet,
 #                paused en het wachtwoord-Secret komen goed door, het script in
 #                de ConfigMap is byte-gelijk aan files/demo-reset.sh.
@@ -92,11 +92,11 @@ out="$(helm template t "$CHART" -n zuiddrecht-prod)"
 check "lege render" test -z "${out//[[:space:]]/}"
 finish
 
-start "chart: aan rendert zes geldige resources"
+start "chart: aan rendert zeven geldige resources"
 helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" >"$WORK/on.yaml"
 check "kubeconform -strict" kubeconform -strict -summary "$WORK/on.yaml" >/dev/null
 kinds="$(grep -E '^kind:' "$WORK/on.yaml" | sort | tr '\n' ' ')"
-check "kinds ($kinds)" test "$kinds" = "kind: ConfigMap kind: CronJob kind: CronJob kind: Role kind: RoleBinding kind: ServiceAccount "
+check "kinds ($kinds)" test "$kinds" = "kind: ConfigMap kind: CronJob kind: CronJob kind: NetworkPolicy kind: Role kind: RoleBinding kind: ServiceAccount "
 check "reset-CronJob niet gepauzeerd" test "$(yq 'select(.kind == "CronJob" and .metadata.name == "demo-reset") | .spec.suspend' "$WORK/on.yaml")" = "false"
 check "golden-CronJob altijd suspend" test "$(yq 'select(.kind == "CronJob" and .metadata.name == "demo-reset-golden") | .spec.suspend' "$WORK/on.yaml")" = "true"
 check "Role alleen pods get/list en pods/exec create/get" test \
@@ -110,6 +110,34 @@ check "geen requests (Resource Policy)" not grep -q 'requests:' "$WORK/on.yaml"
 check "image op tag en digest" test \
     "$(yq -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].image' "$WORK/on.yaml" | sort -u)" = \
     "alpine/k8s:1.29.2@sha256:a51aa37f0a34ff827c7f2f9cb7f6fbb8f0e290fa625341be14c2fcc4b1880f60"
+finish
+
+start "chart: egress van de Job-pods is beperkt (NetworkPolicy)"
+np() { yq -o=json -I=0 "select(.kind == \"NetworkPolicy\") | $1" "$WORK/on.yaml"; }
+check "selecteert de Job-pods" test "$(np .spec.podSelector.matchLabels)" = '{"app.kubernetes.io/name":"tenant-demo-reset"}'
+check "label van de pod-template past" test \
+    "$(yq 'select(.kind == "CronJob" and .metadata.name == "demo-reset") | .spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/name"]' "$WORK/on.yaml")" = "tenant-demo-reset"
+check "policyTypes alleen Egress" test "$(np .spec.policyTypes)" = '["Egress"]'
+check "drie egress-regels: DNS, API-server, Nextcloud" test "$(np '.spec.egress | length')" = "3"
+check "API-server alleen op 443 en 6443" test "$(np '.spec.egress[1].ports | map(.port)')" = '[443,6443]'
+check "Nextcloud-pods" test "$(np .spec.egress[2].to[0].podSelector.matchLabels)" = '{"app.kubernetes.io/name":"nextcloud"}'
+finish
+
+start "admission policy: ServiceAccount demo-reset alleen voor de Jobs van de chart"
+VAP="$REPO_ROOT/nextcloud-platform/platform/demo-reset-admission/demo-reset-serviceaccount.yaml"
+check "kubeconform -strict" kubeconform -strict "$VAP" >/dev/null
+vap_rules="$(yq -N 'select(.kind == "ValidatingAdmissionPolicy") | .spec.validations[].expression' "$VAP")"
+check "match op serviceAccountName demo-reset" grep -qF "object.spec.serviceAccountName == 'demo-reset'" "$VAP"
+check "eist het label van de chart" grep -qF "object.metadata.labels['app.kubernetes.io/name'] == 'tenant-demo-reset'" <<<"$vap_rules"
+check "eist een Job als eigenaar" grep -qF "o.kind == 'Job'" <<<"$vap_rules"
+check "geen debug-containers" grep -qF "request.subResource != 'ephemeralcontainers'" <<<"$vap_rules"
+chart_image="$(yq '.image.repository + ":" + .image.tag + "@" + .image.digest' "$CHART/values.yaml")"
+check "image in de policy gelijk aan de chart ($chart_image)" grep -qF "c.image == '$chart_image'" <<<"$vap_rules"
+check "binding weigert (Deny)" test "$(yq -N -o=json -I=0 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.validationActions' "$VAP")" = '["Deny"]'
+check "eigen Application in platform-components" grep -qF 'path: nextcloud-platform/platform/demo-reset-admission' \
+    "$REPO_ROOT/nextcloud-platform/argo/applicationsets/nextcloud-platform-components.yaml"
+check "AppProject staat de policy toe" test "$(yq '[.spec.clusterResourceWhitelist[] | select(.group == "admissionregistration.k8s.io") | .kind] | sort | join(",")' \
+    "$REPO_ROOT/nextcloud-platform/argo/projects/nextcloud-platform-core.yaml")" = "ValidatingAdmissionPolicy,ValidatingAdmissionPolicyBinding"
 finish
 
 start "chart: limitApps komt als env door, en ontbreekt als hij leeg is"

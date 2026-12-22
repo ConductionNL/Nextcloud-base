@@ -1,0 +1,43 @@
+{{- if .Values.demoReset.enabled }}
+{{- include "demo-reset.guard" . }}
+# Egress van de Job-pods. De Job heeft een token met pods/exec; met een
+# gecompromitteerd image mag dat token niet overal heen. Nodig is alleen:
+#
+#   DNS              de naam van de API-server en van de Nextcloud-service
+#   de API-server    kubectl get/exec. Het adres verschilt per cluster, dus de
+#                    regel noemt alleen de poorten (443 voor de service
+#                    kubernetes.default, 6443 voor de endpoints erachter).
+#   Nextcloud        de eindcontrole op status.php via de service
+#
+# Postgres en Redis bereikt de Job nooit zelf; dat gaat via exec in de pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: demo-reset-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-reset.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tenant-demo-reset
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nextcloud
+{{- end }}
