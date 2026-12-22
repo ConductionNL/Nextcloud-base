@@ -108,6 +108,15 @@ require CONFIRM_WIPE
   die "confirmWipe '${CONFIRM_WIPE}' is niet de tenantnaam '${TENANT_NAME}'."
 
 readonly NS="${POD_NAMESPACE}"
+REQUESTED_BY="${REQUESTED_BY:-}"
+if [ -n "${REQUESTED_BY}" ] && ! [[ "${REQUESTED_BY}" =~ ^[A-Za-z0-9._@+\ -]{1,128}$ ]]; then
+  die "de annotatie demo-reset/requested-by ('${REQUESTED_BY}') bevat tekens die hier niet horen."
+fi
+# De momentopname komt elke nacht terug; wie hem nam, moet erin staan.
+if [ "${MODE}" = "golden" ] && [ -z "${REQUESTED_BY}" ]; then
+  die "geen annotatie demo-reset/requested-by op deze Job. Start de golden-Job met je naam erin (docs/DEMO-RESET.md). Er is niets veranderd."
+fi
+[ -z "${REQUESTED_BY}" ] || log "gestart door ${REQUESTED_BY}"
 readonly STATUS_URL="${STATUS_URL:-http://nextcloud.${NS}.svc.cluster.local:8080/status.php}"
 EXAMPLE_SETS="${EXAMPLE_SETS:-}"
 EXAMPLE_SET_MODE="${EXAMPLE_SET_MODE:-install}"
@@ -485,7 +494,8 @@ chown -R root:root '${STORE}/incoming' && chmod -R go-w '${STORE}/incoming'"
 
   jq -n --arg id "${id}" --arg instanceid "${INSTANCEID}" --arg tenant "${TENANT_NAME}" \
     --arg database "${LIVE_DB}" --argjson status "${STATUS}" --argjson apps "${apps}" --arg admins "${admins}" \
-    '{id: $id, tenant: $tenant, instanceid: $instanceid, database: $database,
+    --arg requested_by "${REQUESTED_BY}" \
+    '{id: $id, tenant: $tenant, instanceid: $instanceid, database: $database, requested_by: $requested_by,
       nextcloud: $status.versionstring, version: $status.version, apps: $apps.enabled,
       admins: ($admins | split(",") | map(select(. != "")))}' |
     nc_in sh -c "cat > '${STORE}/incoming/manifest.json'"

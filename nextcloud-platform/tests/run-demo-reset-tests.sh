@@ -541,6 +541,7 @@ script_env() {
         CONFIRM_WIPE="${CONFIRM:-zuiddrecht-prod}" EXAMPLE_SETS="${SETS-zuiddrecht}" \
         EXAMPLE_SET_MODE="${SETMODE:-install}" PASSWORD_FILE="${PWFILE:-}" \
         LIMIT_APPS="${LIMITAPPS-}" LIMIT_EXCEPT_GROUPS="${LIMITEXCEPT-}" \
+        REQUESTED_BY="${REQUESTER-ruben@conduction.nl}" \
         bash "$SCRIPT" "$1"
 }
 
@@ -678,6 +679,28 @@ check "demo-reset/ 0755" test "$(stat -c %a "$G")" = "755"
 run_script reset
 check "reset: exit 0" test "$RC" -eq 0
 check "teruggezette datamap weer van www-data" grep -qxF "chown -R www-data:www-data $FAKE_ROOT/var/www/html/data" "$FAKE_STATE/chown.log"
+finish
+
+start "script: golden eist demo-reset/requested-by en zet hem in het manifest"
+new_tenant
+REQUESTER="" run_script golden
+check "zonder annotatie: exit 1" test "$RC" -eq 1
+check "melding" grep -qF 'geen annotatie demo-reset/requested-by' "$WORK/out"
+check "zonder annotatie: geen kubectl-aanroep" test ! -s "$FAKE_STATE/kubectl.log"
+REQUESTER='x$(id)' run_script golden
+check "rare tekens: exit 1" test "$RC" -eq 1
+run_script golden
+check "met annotatie: exit 0" test "$RC" -eq 0
+check "manifest requested_by" test "$(jq -r .requested_by "$FAKE_ROOT/var/www/demo-reset/golden/manifest.json")" = "ruben@conduction.nl"
+REQUESTER="" run_script reset
+check "nachtelijke reset zonder annotatie: exit 0" test "$RC" -eq 0
+finish
+
+start "chart en AppProject: wie de demo-reset-CronJobs mag afvuren"
+golden_env() { yq -o=json -I=0 "select(.kind == \"CronJob\" and .metadata.name == \"$1\") | .spec.jobTemplate.spec.template.spec.containers[0].env[] | select(.name == \"REQUESTED_BY\") | .valueFrom.fieldRef.fieldPath" "$WORK/on.yaml"; }
+check "REQUESTED_BY uit de annotatie" test "$(golden_env demo-reset-golden)" = "\"metadata.annotations['demo-reset/requested-by']\""
+check "tenant-operator mag de CronJob-acties niet" grep -qF 'p, proj:nextcloud-platform:tenant-operator, applications, action/batch/CronJob/*, nextcloud-platform/*-demo-reset, deny' \
+    "$REPO_ROOT/nextcloud-platform/argo/projects/nextcloud-platform.yaml"
 finish
 
 start "script: golden weigert als de tenant al in onderhoud staat"

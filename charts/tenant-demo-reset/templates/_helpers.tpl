@@ -59,6 +59,13 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
+        # Wie deze Job startte. Een mens zet de annotatie demo-reset/requested-by
+        # op de pod-template (docs/DEMO-RESET.md); de golden-Job weigert zonder,
+        # en schrijft hem in manifest.json. De nachtelijke run heeft hem niet.
+        - name: REQUESTED_BY
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.annotations['demo-reset/requested-by']
         - name: TENANT_NAME
           value: {{ $root.Values.tenant.name | quote }}
         - name: TENANT_HOST

@@ -32,10 +32,10 @@ spec:
         {{- include "demo-reset.pod" (dict "root" . "mode" "reset") | nindent 8 }}
 ---
 # De gouden momentopname. Draait NOOIT vanzelf: suspend staat vast op true en
-# het schema (31 februari) bestaat niet. Een mens start hem, na een
-# gecontroleerde stand van de demo:
-#
-#   kubectl create job -n {{ .Release.Namespace }} --from=cronjob/demo-reset-golden demo-reset-golden-$(date +%Y%m%d%H%M)
+# het schema (31 februari) bestaat niet. Een platform-admin start hem, na een
+# gecontroleerde stand van de demo, met zijn naam in de annotatie
+# demo-reset/requested-by; zonder die annotatie weigert de Job. Het commando
+# staat in docs/DEMO-RESET.md ("De gouden momentopname nemen").
 #
 # Het is een CronJob en geen losse Job omdat een Job in git door Argo bij elke
 # sync opnieuw zou worden aangemaakt of als OutOfSync blijft staan; een CronJob

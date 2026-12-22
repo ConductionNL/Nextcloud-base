@@ -149,12 +149,24 @@ datums schuiven dan niet op. Kies dus een van twee:
 
 ## De gouden momentopname nemen
 
-Dit doet een mens, na een stand die klopt.
+Dit doet een platform-admin, na een stand die klopt. De momentopname komt elke
+nacht terug, dus wie hem neemt, legt vast wat de tenant voortaan is. Daarom:
+
+- **Alleen platform-admin.** De AppProject `nextcloud-platform` weigert de rol
+  `tenant-operator` de CronJob-acties (zoals create-job) op
+  `nc-<tenant>-demo-reset`. Buiten Argo kan iedereen met `create jobs` in de
+  namespace hem nog afvuren; geef dat recht dus niet weg.
+- **Met je naam.** De Job eist de annotatie `demo-reset/requested-by` op de
+  pod-template en schrijft hem in `manifest.json`. Zonder weigert hij.
 
 ```bash
 NS=zuiddrecht-prod
-kubectl create job -n "$NS" --from=cronjob/demo-reset-golden "demo-reset-golden-$(date +%Y%m%d%H%M)"
-kubectl logs -n "$NS" -f job/demo-reset-golden-<tijd>
+WHO=ruben@conduction.nl
+JOB="demo-reset-golden-$(date +%Y%m%d%H%M)"
+kubectl create job -n "$NS" --from=cronjob/demo-reset-golden "$JOB" --dry-run=client -o json |
+  jq --arg who "$WHO" '.spec.template.metadata.annotations["demo-reset/requested-by"] = $who' |
+  kubectl create -f -
+kubectl logs -n "$NS" -f "job/$JOB"
 ```
 
 De tenant staat een paar minuten in onderhoudsmodus. De Job weigert als de
