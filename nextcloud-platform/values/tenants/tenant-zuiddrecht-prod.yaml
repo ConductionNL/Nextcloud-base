@@ -28,7 +28,6 @@ tenant:
     # met een pin-bump zodra die fix uit is.
     enabled:
       - openregister
-      - opencatalogi
       - filinq
       - thematiq
       - launchpad
