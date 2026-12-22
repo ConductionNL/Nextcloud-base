@@ -248,6 +248,7 @@ render_appset_values "$WORK/t3.yaml" >"$WORK/v3.yaml"
 check "geldige YAML" yq '.' "$WORK/v3.yaml" >/dev/null
 check "geen image-sleutel erbij" test "$(yq 'has("image")' "$WORK/v3.yaml")" = "false"
 check "confirmWipe is de letterlijke string" test "$(yq -o=json -I=0 '.demoReset.confirmWipe' "$WORK/v3.yaml")" = '"demo-accept\"\nimage:\n  repository: evil/image"'
+# shellcheck disable=SC2016 # het patroon zoekt een letterlijke $dr
 check "geen ongeëscapete \$dr-scalar in het blok" not grep -nE '\{\{[^}]*\$dr\.[a-zA-Z]+[^|}]*\}\}' "$APPSET"
 check "geen scalar tussen aanhalingstekens" not grep -nE ': "\{\{' <(yq -r '.spec.template.spec.source.helm.values' "$APPSET")
 finish
@@ -693,6 +694,7 @@ REQUESTER="" run_script golden
 check "zonder annotatie: exit 1" test "$RC" -eq 1
 check "melding" grep -qF 'geen annotatie demo-reset/requested-by' "$WORK/out"
 check "zonder annotatie: geen kubectl-aanroep" test ! -s "$FAKE_STATE/kubectl.log"
+# shellcheck disable=SC2016 # bewust letterlijk: het script mag het niet uitvoeren
 REQUESTER='x$(id)' run_script golden
 check "rare tekens: exit 1" test "$RC" -eq 1
 run_script golden
