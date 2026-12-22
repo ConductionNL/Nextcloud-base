@@ -89,3 +89,15 @@ nextcloud:
 # 180 pogingen geeft 30 s + 1800 s, ruim 30 minuten, voor alleen deze tenant.
 startupProbe:
   failureThreshold: 180
+
+# Uitzondering voor deze tenant (uit #158, op Roberts verzoek alleen hier in
+# plaats van in values/db/postgres.yaml, zodat geen andere Postgres herstart):
+# OpenRegister zoekt met één UNION over al zijn schematabellen, en elke tabel
+# plus index kost een lock in één transactie. Bij de generale repetitie van
+# 15 oktober (~1.329 tabellen) gaf de default 64 "out of shared memory".
+# Gemeten: 11.963 locks falen op 64 en slagen op 1024; shared_memory_size gaat
+# van 143MB naar 189MB, binnen de limiet van 512Mi.
+postgresql:
+  primary:
+    extendedConfiguration: |
+      max_locks_per_transaction = 1024
