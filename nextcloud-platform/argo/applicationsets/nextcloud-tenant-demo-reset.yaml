@@ -13,11 +13,12 @@
 # niets op: de post-selector matcht alleen een tenant met
 # `components.demoReset.enabled: true`, en een ontbrekende key matcht `In` niet.
 #
-# Uitzetten gaat met `paused: true` in het tenantbestand, NIET door `enabled`
-# weg te halen. Deze ApplicationSet heeft `preserveResourcesOnDeletion: true`
-# (zoals de andere twee): verdwijnt de Application, dan blijft de CronJob in de
-# namespace staan en draait hij gewoon door. docs/DEMO-RESET.md beschrijft hoe
-# je hem helemaal weghaalt.
+# Bewust GEEN preserveResourcesOnDeletion (anders dan nextcloud-tenants en
+# nextcloud-tenant-routes): deze Application bezit niets met data, alleen een
+# CronJob die elke nacht wist. Valt hij weg (`enabled: false` of het blok weg),
+# dan haalt de resources-finalizer de CronJobs, de rechten en het script mee
+# weg. De momentopname (database + map) is geen Argo-resource en blijft staan;
+# docs/DEMO-RESET.md beschrijft het opruimen daarvan.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -30,7 +31,7 @@ spec:
   goTemplateOptions: ["missingkey=default"]
 
   syncPolicy:
-    preserveResourcesOnDeletion: true
+    preserveResourcesOnDeletion: false
 
   generators:
     - git:

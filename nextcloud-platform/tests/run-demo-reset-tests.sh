@@ -206,6 +206,12 @@ check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0
 check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET")" = '["true"]'
 finish
 
+start "appset: uitzetten haalt de CronJobs weg (geen preserveResourcesOnDeletion)"
+check "preserveResourcesOnDeletion false" test "$(yq '.spec.syncPolicy.preserveResourcesOnDeletion // false' "$APPSET")" = "false"
+check "resources-finalizer in het template" test \
+    "$(yq -o=json -I=0 '.spec.template.metadata.finalizers' "$APPSET")" = '["resources-finalizer.argocd.argoproj.io"]'
+finish
+
 # ---------------------------------------------------------------------------
 # Deel 3: het script tegen een nep-kubectl
 # ---------------------------------------------------------------------------

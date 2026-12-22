@@ -84,7 +84,7 @@ tenant:
 
 | Sleutel | Verplicht | Default | Betekenis |
 |---|---|---|---|
-| `enabled` | ja | | `true` of `false`, zonder aanhalingstekens. |
+| `enabled` | ja | | `true` of `false`, zonder aanhalingstekens. `false` (of het blok weg) haalt de CronJobs weg. |
 | `confirmWipe` | als `enabled: true` | | Letterlijk `tenant.name`. |
 | `schedule` | nee | `15 4 * * *` | Cron met vijf velden, in Europe/Amsterdam. |
 | `paused` | nee | `false` | `true` zet de nachtelijke CronJob stil. |
@@ -193,20 +193,20 @@ een fout raakt meestal dezelfde fout.
 
 ## Uitzetten en weghalen
 
-Uitzetten: `paused: true` in het tenantbestand. De CronJob staat dan stil en de
+Stilzetten: `paused: true` in het tenantbestand. De CronJob staat dan stil en de
 momentopname blijft.
 
-Weghalen gaat in drie stappen, want deze ApplicationSet heeft
-`preserveResourcesOnDeletion: true`. Haal je alleen het blok weg, dan blijft de
-CronJob staan en draait hij door.
+Weghalen: `enabled: false`, of het blok `components.demoReset` weghalen. De
+Application `nc-<tenant>-demo-reset` valt dan weg, en omdat deze ApplicationSet
+geen `preserveResourcesOnDeletion` heeft, haalt Argo de CronJobs, de rechten en
+de ConfigMap mee weg. Er blijft geen CronJob achter die nog wist.
 
-1. Eerst `paused: true`, laten syncen.
-2. Dan het blok `components.demoReset` weghalen.
-3. Een mens ruimt op:
+Wat Argo niet kent en dus laat staan, is de momentopname zelf: de database en de
+map. Die ruimt een mens op:
 
 ```bash
 NS=zuiddrecht-prod
-kubectl delete cronjob,role,rolebinding,serviceaccount,configmap -n "$NS" -l app.kubernetes.io/name=tenant-demo-reset
+kubectl get cronjob -n "$NS" -l app.kubernetes.io/name=tenant-demo-reset   # moet leeg zijn
 kubectl exec -n "$NS" deploy/nextcloud -c nextcloud -- rm -rf /var/www/demo-reset
 kubectl exec -n "$NS" nextcloud-postgresql-0 -c postgresql -- sh -c \
   'PGPASSWORD="$(cat "$POSTGRES_POSTGRES_PASSWORD_FILE")" psql -h 127.0.0.1 -U postgres -d postgres \
