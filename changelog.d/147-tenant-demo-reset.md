@@ -11,7 +11,8 @@ Nieuwe lokale chart `charts/tenant-demo-reset` en een aparte ApplicationSet
 `nextcloud-tenant-routes`: geen vierde source in `nextcloud-tenants`, dus de
 bestaande tenant-Applications veranderen niet.
 
-De chart levert een ServiceAccount met alleen `pods` get/list en `pods/exec`,
+De chart levert een ServiceAccount met `pods` get/list en `pods/exec` (dat is
+in deze namespace ook secret-lezen, dus tier-0 voor de tenant),
 het script als ConfigMap, een nachtelijke CronJob en een CronJob
 `demo-reset-golden` die een mens afvuurt. Alles loopt via `kubectl exec` in de
 bestaande pods. De momentopname is een template-database in de eigen Postgres

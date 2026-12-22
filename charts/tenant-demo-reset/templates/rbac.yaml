@@ -1,8 +1,18 @@
 {{- if .Values.demoReset.enabled }}
 {{- include "demo-reset.guard" . }}
 # Het enige recht van de reset: pods in deze namespace vinden en er een
-# commando in starten. Geen secrets, geen deployments, geen PVC's, niets buiten
-# de namespace. occ en psql draaien in de pods van de tenant zelf.
+# commando in starten. Niets buiten de namespace, geen deployments, geen PVC's.
+#
+# Reken dit NIET als "geen secrets". pods/exec op elke pod in de namespace is
+# exec in de Postgres-primary (die zijn superuser-wachtwoord in env of een
+# bestand heeft; het script draait daar psql als postgres) en in de
+# Nextcloud-container (met de database-, Redis- en S3-gegevens in zijn env).
+# Wie dit token heeft, kan die allemaal lezen: tier-0 voor de tenant.
+# Smaller kan niet zinvol: de Nextcloud-pod heeft een wisselende naam, dus
+# pods/exec moet zonder resourceNames, en dan dekt die regel Postgres ook.
+# Wat het token beperkt, staat elders: geen automount op de ServiceAccount,
+# een egress-NetworkPolicy op de Job-pods en een admission policy die de
+# ServiceAccount alleen aan deze Jobs geeft.
 #
 # pods/exec heeft `create` (SPDY, kubectl tot 1.29) en `get` (WebSocket,
 # kubectl vanaf 1.30) nodig; beide staan erin zodat een image-upgrade de Job

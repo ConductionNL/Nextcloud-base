@@ -27,7 +27,7 @@ De chart levert vijf dingen:
 
 | Resource | Wat |
 |---|---|
-| ServiceAccount, Role, RoleBinding `demo-reset` | Pods vinden en er een commando in starten (`pods` get/list, `pods/exec`). Niets anders, niets buiten de namespace. |
+| ServiceAccount, Role, RoleBinding `demo-reset` | Pods vinden en er een commando in starten (`pods` get/list, `pods/exec`). Niets buiten de namespace. Dat is wel secret-lezen: exec in de Postgres-primary en in de Nextcloud-container geeft het superuser-wachtwoord en de database-, Redis- en S3-gegevens. Behandel dit token als tier-0 voor de tenant. |
 | ConfigMap `demo-reset-script` | Het script, `charts/tenant-demo-reset/files/demo-reset.sh`. |
 | CronJob `demo-reset` | De nachtelijke reset. Standaard 01:30 Europe/Amsterdam: in winter en zomer vóór het onderhoudsvenster van Nextcloud (03:00 tot 07:00 UTC). |
 | CronJob `demo-reset-golden` | De momentopname. Draait nooit vanzelf; een mens vuurt hem af. |
