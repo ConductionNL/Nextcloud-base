@@ -59,6 +59,7 @@ is_platform_file() {
     || [[ "$f" =~ ^${PLATFORM_DIR}/values/db/.*\.yaml$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/values/templates/.*$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/values/canary-overrides.*\.yaml$ ]] \
+    || [[ "$f" =~ ^${PLATFORM_DIR}/values/demo-rebuild-tenants\.yaml$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/argo/.*$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/platform/.*$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/policy/.*$ ]] \

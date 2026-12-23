@@ -12,9 +12,22 @@
 # Waarom een eigen ApplicationSet en geen source in `nextcloud-tenants`:
 # dezelfde afweging als bij `nextcloud-tenant-routes`. Een source erbij
 # verandert de spec van alle tenant-Applications. Deze ApplicationSet levert
-# voor de vloot niets op: de post-selector matcht alleen een tenant met
-# `components.demoRebuild.enabled: true`, en een ontbrekende key matcht `In`
-# niet.
+# voor de vloot niets op.
+#
+# Twee sleutels, van twee eigenaren. Een tenant krijgt de herbouw alleen als
+# hij BEIDE heeft:
+#
+#   1. hij staat op nextcloud-platform/values/demo-rebuild-tenants.yaml, de
+#      lijst van demo-tenants. Die is van het platform: een wijziging is voor
+#      classify-change.sh een platformwijziging. Een tenantbestand alleen kan
+#      de herbouw dus nooit aanzetten, ook niet op een productie-tenant;
+#   2. zijn eigen bestand zet `components.demoRebuild.enabled: true`, met
+#      confirmWipe.
+#
+# Dat is een matrix: per tenant op de lijst leest de tweede git-generator
+# alleen zijn eigen tenantbestand, en de post-selector houdt alleen
+# `enabled: true` over (een ontbrekende key matcht `In` niet). pathParamPrefix
+# houdt de path-params van de twee git-generators uit elkaar.
 #
 # Bewust GEEN preserveResourcesOnDeletion (anders dan nextcloud-tenants en
 # nextcloud-tenant-routes): deze Application bezit niets met data, alleen een
@@ -35,14 +48,26 @@ spec:
     preserveResourcesOnDeletion: false
 
   generators:
-    - git:
-        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
-        revision: release
-        files:
-          - path: "nextcloud-platform/values/tenants/tenant-*.yaml"
+    - matrix:
+        generators:
+          # De lijst van demo-tenants (platform). Elk element levert
+          # .demoTenant.
+          - git:
+              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+              revision: release
+              pathParamPrefix: allowlist
+              files:
+                - path: "nextcloud-platform/values/demo-rebuild-tenants.yaml"
+          # Alleen het tenantbestand van die tenant; bestaat het niet, dan
+          # komt er niets.
+          - git:
+              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+              revision: release
+              files:
+                - path: "nextcloud-platform/values/tenants/tenant-{{ .demoTenant }}.yaml"
 
-      # Opt-in, zelfde mechaniek als de gateway-selector in
-      # nextcloud-tenant-routes: de geflattende params met dotted keys.
+      # Opt-in in het tenantbestand, zelfde mechaniek als de gateway-selector
+      # in nextcloud-tenant-routes: de geflattende params met dotted keys.
       selector:
         matchExpressions:
           - key: tenant.components.demoRebuild.enabled
@@ -78,6 +103,10 @@ spec:
             {{- $dr := .tenant.components.demoRebuild }}
             tenant:
               name: {{ .tenant.name | toJson }}
+            # De naam van de lijst van demo-tenants; de chart rendert alleen
+            # als die gelijk is aan tenant.name.
+            demoAllowlist:
+              tenant: {{ .demoTenant | toJson }}
             demoRebuild:
               enabled: true
               confirmWipe: {{ default "" $dr.confirmWipe | toJson }}

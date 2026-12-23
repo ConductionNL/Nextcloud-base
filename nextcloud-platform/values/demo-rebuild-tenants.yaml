@@ -1,0 +1,18 @@
+---
+# Demo-tenants die elke nacht herbouwd mogen worden (charts/tenant-demo-rebuild,
+# docs/DEMO-REBUILD.md). De herbouw WIST database en datamap van de tenant.
+#
+# Deze lijst is van het platform, niet van de tenant: een tenantbestand kan de
+# herbouw niet zelf aanzetten. De ApplicationSet nextcloud-tenant-demo-rebuild
+# maakt alleen een Application voor een tenant die hier staat EN in zijn eigen
+# bestand tenant.components.demoRebuild aanzet; validate-values.sh weigert een
+# aangezet blok voor een tenant die hier niet staat, en de chart rendert dan
+# niet. Een wijziging aan dit bestand is voor classify-change.sh een
+# platformwijziging.
+#
+# Zet hier nooit de tenant van een klant: alleen een publieke demo zonder
+# echte gegevens, met de reden erbij.
+- demoTenant: zuiddrecht-prod
+  reason: >-
+    Demogemeente Zuiddrecht, een publieke demo op cloud.zuiddrecht.nl met
+    alleen voorbeelddata. Geen klant en geen echte gegevens.

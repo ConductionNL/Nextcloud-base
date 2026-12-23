@@ -629,6 +629,9 @@ DEMO_REBUILD_MIN_STARTUP_SECONDS=3600
 # Laatste startminuut na 02:00; gelijk aan job.maxStartMinute in
 # charts/tenant-demo-rebuild/values.yaml.
 DEMO_REBUILD_MAX_START_MINUTE=42
+# De lijst van demo-tenants van het platform. Een tenant die daar niet op
+# staat, mag de herbouw niet aanzetten (de ApplicationSet maakt dan ook niets).
+DEMO_REBUILD_ALLOWLIST="${REPO_ROOT}/values/demo-rebuild-tenants.yaml"
 
 # Sleutels onder een pad toetsen aan een allowlist.
 check_allowed_keys() {
@@ -740,6 +743,12 @@ validate_demo_rebuild() {
         confirm=$(yq eval "$base.confirmWipe // \"\"" "$file" 2>/dev/null)
         if [ "$confirm" != "$name" ]; then
             log_error "$file: tenant.components.demoRebuild.confirmWipe moet letterlijk de tenantnaam '$name' zijn (nu: '$confirm'). Deze component wist elke nacht de database en de datamap."
+            has_error=1
+        fi
+
+        if [ ! -f "$DEMO_REBUILD_ALLOWLIST" ] \
+            || ! yq eval '.[].demoTenant' "$DEMO_REBUILD_ALLOWLIST" 2>/dev/null | grep -qxF -- "$name"; then
+            log_error "$file: tenant.components.demoRebuild staat aan, maar '$name' staat niet op de lijst van demo-tenants (nextcloud-platform/values/demo-rebuild-tenants.yaml). Die lijst is van het platform: alleen een platform-PR zet een tenant erop, en alleen een publieke demo zonder echte gegevens."
             has_error=1
         fi
 

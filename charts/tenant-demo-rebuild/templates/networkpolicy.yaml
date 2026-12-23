@@ -1,8 +1,9 @@
 {{- if .Values.demoRebuild.enabled }}
 {{- include "demo-rebuild.guard" . }}
-# Egress van de Job-pod: alleen DNS en de API-server. Het adres van de
-# API-server verschilt per cluster, dus de regel noemt alleen de poorten (443
-# voor de service kubernetes.default, 6443 voor de endpoints erachter).
+# Egress van de Job-pod: alleen DNS en de Kubernetes API-server. De API-server
+# heeft geen label, dus hij staat er als ipBlock in, met de adressen uit
+# apiServer.cidrs (per cluster, zie values.yaml): 443 voor de service
+# kubernetes.default, 6443 voor de endpoints erachter.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,7 +25,12 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    - ports:
+    - to:
+        {{- range .Values.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
         - protocol: TCP
           port: 443
         - protocol: TCP

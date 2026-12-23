@@ -59,6 +59,8 @@ spec:
                   value: {{ .Values.tenant.name | quote }}
                 - name: CONFIRM_WIPE
                   value: {{ .Values.demoRebuild.confirmWipe | quote }}
+                - name: DEMO_ALLOWLISTED
+                  value: {{ .Values.demoAllowlist.tenant | quote }}
                 - name: NC_DEPLOYMENT
                   value: {{ .Values.targets.nextcloudDeployment | quote }}
                 - name: NC_PVC

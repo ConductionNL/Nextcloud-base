@@ -7,6 +7,11 @@
 #   de Postgres-pod lezen en verwijderen (een pod die op de oude PVC wachtte,
 #   krijgt zo een nieuwe; zie files/demo-rebuild.sh)
 #
+# Daarnaast, cluster-breed maar alleen lezen: get op persistentvolumes, om de
+# reclaimPolicy van de twee volumes te controleren (een PV heeft een
+# willekeurige naam, dus resourceNames kan niet). Alleen get, geen list: wie
+# de naam van een PV niet kent, ziet niets.
+#
 # Geen pods/exec, geen secrets, geen create: nieuwe volumes en pods maken Argo
 # en de StatefulSet-controller, niet deze Job. Het token kan geen data lezen,
 # wel de tenant wissen; daarom draait het alleen in de Job van deze chart en
@@ -65,6 +70,32 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: demo-rebuild
+subjects:
+  - kind: ServiceAccount
+    name: demo-rebuild
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: demo-rebuild-pv-read-{{ .Values.tenant.name }}
+  labels:
+    {{- include "demo-rebuild.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: demo-rebuild-pv-read-{{ .Values.tenant.name }}
+  labels:
+    {{- include "demo-rebuild.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: demo-rebuild-pv-read-{{ .Values.tenant.name }}
 subjects:
   - kind: ServiceAccount
     name: demo-rebuild

@@ -9,6 +9,20 @@ roept dit aan, zodat er nooit een half gerenderde set ontstaat.
 {{- if ne .Values.demoRebuild.confirmWipe .Values.tenant.name -}}
 {{- fail (printf "tenant.components.demoRebuild.confirmWipe moet letterlijk de tenantnaam zijn (%q), maar is %q. Deze component wist elke nacht de tenant; er wordt niets gerenderd." .Values.tenant.name .Values.demoRebuild.confirmWipe) -}}
 {{- end -}}
+{{- if ne .Values.demoAllowlist.tenant .Values.tenant.name -}}
+{{- fail (printf "Tenant %q staat niet op de lijst van demo-tenants (nextcloud-platform/values/demo-rebuild-tenants.yaml). Alleen het platform zet de nachtelijke herbouw aan; er wordt niets gerenderd." .Values.tenant.name) -}}
+{{- end -}}
+{{- if not .Values.apiServer.cidrs -}}
+{{- fail "apiServer.cidrs is leeg: de egress van de Job mag alleen naar de Kubernetes API-server, en die adressen zijn per cluster (charts/tenant-demo-rebuild/values.yaml). Er wordt niets gerenderd." -}}
+{{- end -}}
+{{- range .Values.apiServer.cidrs -}}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$" .) -}}
+{{- fail (printf "apiServer.cidrs bevat %q; verwacht een IPv4-CIDR zoals 10.250.0.1/32." .) -}}
+{{- end -}}
+{{- if or (hasSuffix "/0" .) (hasPrefix "0.0.0.0" .) -}}
+{{- fail (printf "apiServer.cidrs bevat %q: dat is elk adres, niet de API-server." .) -}}
+{{- end -}}
+{{- end -}}
 {{- if ne .Release.Namespace .Values.tenant.name -}}
 {{- fail (printf "De release staat in namespace %q, niet in die van tenant %q. Deze component wist alleen zijn eigen tenant; er wordt niets gerenderd." .Release.Namespace .Values.tenant.name) -}}
 {{- end -}}

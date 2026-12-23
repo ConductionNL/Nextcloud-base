@@ -7,6 +7,12 @@
 tenant:
   name: ""                 # tenant.name, ook de namespace
 
+# Gezet door de ApplicationSet uit nextcloud-platform/values/demo-rebuild-tenants.yaml,
+# de lijst van demo-tenants van het platform. Moet gelijk zijn aan tenant.name,
+# anders rendert er niets.
+demoAllowlist:
+  tenant: ""
+
 demoRebuild:
   enabled: false
 
@@ -32,6 +38,17 @@ targets:
   postgresStatefulSet: nextcloud-postgresql
   postgresPvc: data-nextcloud-postgresql-0
   postgresPod: nextcloud-postgresql-0
+
+# Adressen van de Kubernetes API-server, als CIDR (bv. 10.250.0.1/32). Een
+# NetworkPolicy kan de API-server niet op label kiezen, dus de egress van de
+# Job gaat alleen naar deze adressen, op 443 en 6443. Per cluster; het staat
+# niet in deze repo en moet door het platform worden ingevuld voordat een
+# tenant de herbouw krijgt. Leeg = de chart rendert niet. Vul in: de adressen
+# uit `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes`
+# en het ClusterIP van de service `default/kubernetes` (sommige CNI's toetsen
+# voor de vertaling naar het endpoint, andere erna).
+apiServer:
+  cidrs: []
 
 image:
   # kubectl in een klein image. Op digest gepind (manifest list van

@@ -9,7 +9,7 @@
 #
 # Vier delen:
 #
-#   chart     helm template: uit = leeg, aan = zes geldige resources
+#   chart     helm template: uit = leeg, aan = acht geldige resources
 #             (kubeconform -strict), de Role precies zoals bedoeld, een
 #             verkeerde confirmWipe of namespace rendert niet, het script in de
 #             ConfigMap is byte-gelijk aan files/demo-rebuild.sh.
@@ -82,19 +82,21 @@ finish() {
 # ---------------------------------------------------------------------------
 
 ON=(--set demoRebuild.enabled=true --set tenant.name=zuiddrecht-prod
-    --set demoRebuild.confirmWipe=zuiddrecht-prod)
+    --set demoRebuild.confirmWipe=zuiddrecht-prod --set demoAllowlist.tenant=zuiddrecht-prod
+    --set 'apiServer.cidrs={10.250.0.1/32,100.64.0.1/32}')
 
 start "chart: uit rendert niets"
 out="$(helm template t "$CHART" -n zuiddrecht-prod)"
 check "lege render" test -z "${out//[[:space:]]/}"
 finish
 
-start "chart: aan rendert zes geldige resources"
+start "chart: aan rendert acht geldige resources"
 helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" >"$WORK/on.yaml"
 check "kubeconform -strict" kubeconform -strict -summary "$WORK/on.yaml" >/dev/null
 kinds="$(grep -E '^kind:' "$WORK/on.yaml" | sort | tr '\n' ' ')"
-check "kinds ($kinds)" test "$kinds" = "kind: ConfigMap kind: CronJob kind: NetworkPolicy kind: Role kind: RoleBinding kind: ServiceAccount "
-check "alles in de namespace van de tenant" test "$(yq -N '.metadata.namespace' "$WORK/on.yaml" | sort -u)" = "zuiddrecht-prod"
+check "kinds ($kinds)" test "$kinds" = "kind: ClusterRole kind: ClusterRoleBinding kind: ConfigMap kind: CronJob kind: NetworkPolicy kind: Role kind: RoleBinding kind: ServiceAccount "
+check "alles namespaced in de namespace van de tenant" test \
+    "$(yq -N 'select(.kind != "ClusterRole" and .kind != "ClusterRoleBinding") | .metadata.namespace' "$WORK/on.yaml" | sort -u)" = "zuiddrecht-prod"
 cj() { yq -N "select(.kind == \"CronJob\") | $1" "$WORK/on.yaml"; }
 check "schema default 0 2 * * *" test "$(cj .spec.schedule)" = "0 2 * * *"
 check "tijdzone Europe/Amsterdam" test "$(cj .spec.timeZone)" = "Europe/Amsterdam"
@@ -108,6 +110,16 @@ check "pod-label past op de NetworkPolicy" test \
     "$(cj '.spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/name"]')" = \
     "$(yq -N 'select(.kind == "NetworkPolicy") | .spec.podSelector.matchLabels["app.kubernetes.io/name"]' "$WORK/on.yaml")"
 check "NetworkPolicy alleen Egress" test "$(yq -N -o=json -I=0 'select(.kind == "NetworkPolicy") | .spec.policyTypes' "$WORK/on.yaml")" = '["Egress"]'
+# Eerst de NetworkPolicy los: een collect ([...]) op een niet-passend document
+# geeft in yq een lege lijst in plaats van niets.
+yq 'select(.kind == "NetworkPolicy")' "$WORK/on.yaml" >"$WORK/np.yaml"
+check "elke egress-regel heeft een to" test "$(yq '[.spec.egress[] | select(has("to") | not)] | length' "$WORK/np.yaml")" = "0"
+check "443/6443 alleen naar de API-server-adressen" test \
+    "$(yq -o=json -I=0 '[.spec.egress[] | select(.ports[0].port == 443) | .to[].ipBlock.cidr]' "$WORK/np.yaml")" = '["10.250.0.1/32","100.64.0.1/32"]'
+check "geen andere bestemming dan DNS en die adressen" test "$(yq '.spec.egress | length' "$WORK/np.yaml")" = "2"
+check "DNS alleen op 53" test "$(yq -o=json -I=0 '.spec.egress[0].ports | map(.port) | unique' "$WORK/np.yaml")" = '[53]'
+check "DEMO_ALLOWLISTED in de Job" test \
+    "$(yq -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].env[] | select(.name == "DEMO_ALLOWLISTED") | .value' "$WORK/on.yaml")" = "zuiddrecht-prod"
 check "ServiceAccount zonder automount" test "$(yq -N 'select(.kind == "ServiceAccount") | .automountServiceAccountToken' "$WORK/on.yaml")" = "false"
 check "geen requests (Resource Policy)" not grep -q 'requests:' "$WORK/on.yaml"
 # yq zet er één regeleinde achter; $(...) haalt aan beide kanten alle
@@ -148,11 +160,22 @@ start "chart: de Role mag alleen schalen en de twee PVC's en de Postgres-pod weg
 check "regels exact" test "$(yq -o=json 'select(.kind == "Role") | .rules' "$WORK/on.yaml" | jq -c .)" = \
     '[{"apiGroups":["apps"],"resources":["deployments","statefulsets"],"resourceNames":["nextcloud","nextcloud-postgresql"],"verbs":["get"]},{"apiGroups":["apps"],"resources":["deployments/scale","statefulsets/scale"],"resourceNames":["nextcloud","nextcloud-postgresql"],"verbs":["get","patch","update"]},{"apiGroups":[""],"resources":["persistentvolumeclaims"],"resourceNames":["nextcloud-nextcloud","data-nextcloud-postgresql-0"],"verbs":["get","delete"]},{"apiGroups":[""],"resources":["pods"],"resourceNames":["nextcloud-postgresql-0"],"verbs":["get","delete"]}]'
 check "geen exec, geen secrets, geen create" not grep -qE 'pods/exec|secrets|"create"|- create' <(yq 'select(.kind == "Role")' "$WORK/on.yaml")
+check "ClusterRole alleen get op persistentvolumes" test "$(yq -o=json 'select(.kind == "ClusterRole") | .rules' "$WORK/on.yaml" | jq -c .)" = \
+    '[{"apiGroups":[""],"resources":["persistentvolumes"],"verbs":["get"]}]'
+check "ClusterRole per tenant" test "$(yq -N 'select(.kind == "ClusterRole") | .metadata.name' "$WORK/on.yaml")" = "demo-rebuild-pv-read-zuiddrecht-prod"
+check "ClusterRoleBinding naar de eigen ServiceAccount" test \
+    "$(yq -N -o=json -I=0 'select(.kind == "ClusterRoleBinding") | .subjects' "$WORK/on.yaml")" = '[{"kind":"ServiceAccount","name":"demo-rebuild","namespace":"zuiddrecht-prod"}]'
 finish
 
 start "chart: verkeerde bevestiging of namespace rendert niet"
 check "confirmWipe van een andere tenant" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set demoRebuild.confirmWipe=zeewolde-prod >/dev/null 2>&1
 check "namespace van een andere tenant" not helm template t "$CHART" -n zeewolde-prod "${ON[@]}" >/dev/null 2>&1
+check "niet op de lijst van demo-tenants" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set demoAllowlist.tenant=zeewolde-prod >/dev/null 2>&1
+check "lijstwaarde leeg" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set demoAllowlist.tenant= >/dev/null 2>&1
+check "geen API-server-adressen" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set apiServer.cidrs=null >/dev/null 2>&1
+check "API-server 0.0.0.0/0" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={0.0.0.0/0}' >/dev/null 2>&1
+check "API-server /0" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={10.0.0.1/0}' >/dev/null 2>&1
+check "API-server geen CIDR" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={api.example.org}' >/dev/null 2>&1
 check "zonder digest" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set image.digest= >/dev/null 2>&1
 finish
 
@@ -179,7 +202,10 @@ render_appset_values() { # <tenantbestand> -> values op stdout
 }
 
 start "appset: volledig blok"
+# demoTenant is de param uit de lijst van demo-tenants (eerste generator van
+# de matrix); hier staat hij naast het tenantbestand, zoals Argo ze samenvoegt.
 cat >"$WORK/t1.yaml" <<'EOF'
+demoTenant: zuiddrecht-prod
 tenant:
   name: zuiddrecht-prod
   environment: prod
@@ -192,8 +218,10 @@ EOF
 render_appset_values "$WORK/t1.yaml" >"$WORK/v1.yaml"
 check "tenant.name" test "$(yq .tenant.name "$WORK/v1.yaml")" = "zuiddrecht-prod"
 check "confirmWipe" test "$(yq .demoRebuild.confirmWipe "$WORK/v1.yaml")" = "zuiddrecht-prod"
+check "lijstnaam komt door" test "$(yq .demoAllowlist.tenant "$WORK/v1.yaml")" = "zuiddrecht-prod"
+printf 'apiServer:\n  cidrs: ["10.250.0.1/32"]\n' >"$WORK/cluster.yaml"
 check "schedule" test "$(yq .demoRebuild.schedule "$WORK/v1.yaml")" = "15 2 * * *"
-helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/v1.yaml" >"$WORK/v1.manifests.yaml"
+helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/v1.yaml" -f "$WORK/cluster.yaml" >"$WORK/v1.manifests.yaml"
 check "chart rendert met deze values" kubeconform -strict "$WORK/v1.manifests.yaml" >/dev/null
 check "schema komt door" test "$(yq -N 'select(.kind == "CronJob") | .spec.schedule' "$WORK/v1.manifests.yaml")" = "15 2 * * *"
 check "deadline volgt de minuut" test "$(yq -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.activeDeadlineSeconds' "$WORK/v1.manifests.yaml")" = "6240"
@@ -201,6 +229,7 @@ finish
 
 start "appset: minimaal blok krijgt het default-schema"
 cat >"$WORK/t2.yaml" <<'EOF'
+demoTenant: demo-accept
 tenant:
   name: demo-accept
   environment: accept
@@ -216,6 +245,7 @@ finish
 
 start "appset: een waarde met aanhalingsteken en regeleinde blijft één string"
 cat >"$WORK/t3.yaml" <<'EOF'
+demoTenant: demo-accept
 tenant:
   name: demo-accept
   environment: accept
@@ -233,9 +263,64 @@ check "confirmWipe is de letterlijke string" test "$(yq -o=json -I=0 '.demoRebui
 check "geen ongeëscapete \$dr-scalar in het blok" not grep -nE '\{\{[^}]*\$dr\.[a-zA-Z]+[^|}]*\}\}' "$APPSET"
 finish
 
-start "appset: selector, namespace en opruimen bij uitzetten"
+start "appset: matrix van de lijst van demo-tenants en het eigen tenantbestand"
+check "eerste generator leest de lijst" test "$(yq '.spec.generators[0].matrix.generators[0].git.files[0].path' "$APPSET")" = "nextcloud-platform/values/demo-rebuild-tenants.yaml"
+check "pathParamPrefix op de lijst" test "$(yq '.spec.generators[0].matrix.generators[0].git.pathParamPrefix' "$APPSET")" = "allowlist"
+check "tweede generator leest alleen het bestand van die tenant" test \
+    "$(yq '.spec.generators[0].matrix.generators[1].git.files[0].path' "$APPSET")" = "nextcloud-platform/values/tenants/tenant-{{ .demoTenant }}.yaml"
+check "beide van release" test "$(yq '[.spec.generators[0].matrix.generators[].git.revision] | unique | join(",")' "$APPSET")" = "release"
+check "precies één generator (geen tweede weg erlangs)" test "$(yq '.spec.generators | length' "$APPSET")" = "1"
 check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0].key' "$APPSET")" = "tenant.components.demoRebuild.enabled"
 check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET")" = '["true"]'
+finish
+
+# Wat de ApplicationSet genereert: de matrix (lijst x eigen tenantbestand) met
+# de post-selector, nagebootst op een lijst en een map met tenantbestanden.
+# Argo flattent een boolean naar de string "true"; `True` leest Argo ook als
+# true.
+generated() { # <lijst> <tenantmap> -> tenantnamen
+    local t f
+    for t in $(yq '.[].demoTenant' "$1"); do
+        f="$2/tenant-$t.yaml"
+        [ -f "$f" ] || continue
+        [ "$(yq '.tenant.components.demoRebuild.enabled' "$f" | tr '[:upper:]' '[:lower:]')" = "true" ] && echo "$t"
+    done
+    return 0
+}
+GL="$WORK/gen"
+mkdir -p "$GL/tenants"
+printf -- '- demoTenant: demo-prod\n  reason: test\n- demoTenant: rustig-prod\n  reason: test\n' >"$GL/list.yaml"
+on_file() { printf 'tenant:\n  name: %s\n  components:\n    demoRebuild:\n      enabled: %s\n      confirmWipe: %s\n' "$1" "$2" "$1"; }
+on_file demo-prod true >"$GL/tenants/tenant-demo-prod.yaml"
+on_file rustig-prod false >"$GL/tenants/tenant-rustig-prod.yaml"
+on_file klant-prod true >"$GL/tenants/tenant-klant-prod.yaml"
+
+start "appset: aangezet en op de lijst wordt gegenereerd"
+check "demo-prod" grep -qx demo-prod <(generated "$GL/list.yaml" "$GL/tenants")
+finish
+
+start "appset: op de lijst maar niet aangezet levert niets"
+check "rustig-prod niet" not grep -qx rustig-prod <(generated "$GL/list.yaml" "$GL/tenants")
+finish
+
+start "appset: aangezet maar niet op de lijst levert niets (een tenantbestand alleen zet het niet aan)"
+check "klant-prod niet" not grep -qx klant-prod <(generated "$GL/list.yaml" "$GL/tenants")
+check "en de chart rendert het ook niet" not helm template t "$CHART" -n klant-prod --set demoRebuild.enabled=true \
+    --set tenant.name=klant-prod --set demoRebuild.confirmWipe=klant-prod --set 'apiServer.cidrs={10.250.0.1/32}' >/dev/null 2>&1
+finish
+
+start "vloot: de echte lijst"
+REAL_LIST="$REPO_ROOT/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+check "zuiddrecht-prod staat erop" grep -qx zuiddrecht-prod <(yq '.[].demoTenant' "$REAL_LIST")
+check "elk element heeft een tenantbestand" test -z "$(for t in $(yq '.[].demoTenant' "$REAL_LIST"); do [ -f "$REPO_ROOT/nextcloud-platform/values/tenants/tenant-$t.yaml" ] || echo "$t"; done)"
+check "elk element heeft een reden" test "$(yq '[.[] | select((.reason // "") == "")] | length' "$REAL_LIST")" = "0"
+check "alleen demoTenant en reason" test "$(yq '[.[] | keys | .[]] | unique | join(",")' "$REAL_LIST")" = "demoTenant,reason"
+check "vandaag genereert de echte lijst niets (niemand heeft het blok aan)" \
+    test -z "$(generated "$REAL_LIST" "$REPO_ROOT/nextcloud-platform/values/tenants")"
+check "CODEOWNERS dekt de lijst" grep -q '^nextcloud-platform/values/demo-rebuild-tenants.yaml ' "$REPO_ROOT/CODEOWNERS"
+finish
+
+start "appset: namespace en opruimen bij uitzetten"
 check "destination is altijd tenant.name" test "$(yq '.spec.template.spec.destination.namespace' "$APPSET")" = "{{ .tenant.name }}"
 check "preserveResourcesOnDeletion false" test "$(yq '.spec.syncPolicy.preserveResourcesOnDeletion' "$APPSET")" = "false"
 check "resources-finalizer in het template" test \
@@ -287,6 +372,10 @@ check "uitzetten blijft tenant-additive" test "$(classify "$CR" "$c_change" "$c_
 printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n' >"$TF"
 c_gone="$(commit_tf gone)"
 check "blok weghalen blijft tenant-additive" test "$(classify "$CR" "$c_off" "$c_gone")" = "tenant-additive"
+mkdir -p "$CR/nextcloud-platform/values"
+printf -- '- demoTenant: zuiddrecht-prod\n  reason: demo\n' >"$CR/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+git -C "$CR" -c user.name=t -c user.email=t@t add -A && c_list="$(commit_tf list)"
+check "een tenant op de lijst zetten is platform" test "$(classify "$CR" "$c_gone" "$c_list")" = "platform"
 finish
 
 # ---------------------------------------------------------------------------
@@ -359,7 +448,18 @@ case "$1 $2" in
             r nc.replicas
         fi ;;
     "get statefulset/nextcloud-postgresql") r pg.replicas ;;
+    "get pv")
+        f="$S/pv.$3"
+        [ -f "$f" ] || { echo "Error from server (Forbidden)" >&2; exit 1; }
+        cat "$f" ;;
     "get pvc")
+        if [[ "$*" == *volumeName* ]]; then
+            case "$3" in
+                nextcloud-nextcloud) echo -n pv-nc ;;
+                data-nextcloud-postgresql-0) echo -n pv-pg ;;
+            esac
+            exit 0
+        fi
         case "$3" in
             nextcloud-nextcloud) r nc.uid ;;
             data-nextcloud-postgresql-0) r pg.uid ;;
@@ -404,6 +504,7 @@ reset_fake() {
     printf uid-oud-nc >"$FAKE/nc.uid"; printf uid-oud-nc >"$FAKE/nc.firstuid"
     printf uid-oud-pg >"$FAKE/pg.uid"
     printf Running >"$FAKE/pg.phase"; printf True >"$FAKE/pg.ready"
+    printf Delete >"$FAKE/pv.pv-nc"; printf Delete >"$FAKE/pv.pv-pg"
     : >"$FAKE/calls.log"
 }
 
@@ -411,7 +512,7 @@ reset_fake() {
 run_script() { # [VAR=waarde ...]
     set +e
     env FAKE="$FAKE" KUBECTL="$WORK/bin/kubectl" POLL=0 GONE_TIMEOUT=5 PG_READY_TIMEOUT=5 NC_READY_TIMEOUT=5 \
-        TENANT_NAME=zuiddrecht-prod CONFIRM_WIPE=zuiddrecht-prod POD_NAMESPACE=zuiddrecht-prod \
+        TENANT_NAME=zuiddrecht-prod CONFIRM_WIPE=zuiddrecht-prod DEMO_ALLOWLISTED=zuiddrecht-prod POD_NAMESPACE=zuiddrecht-prod \
         NC_DEPLOYMENT=nextcloud NC_PVC=nextcloud-nextcloud PG_STATEFULSET=nextcloud-postgresql \
         PG_PVC=data-nextcloud-postgresql-0 PG_POD=nextcloud-postgresql-0 "$@" \
         bash "$SCRIPT" >"$WORK/out" 2>&1 &
@@ -468,6 +569,29 @@ start "script: draait in de namespace van een andere tenant, wist niets"
 reset_fake
 run_script POD_NAMESPACE=zeewolde-prod
 nothing_wiped
+finish
+
+start "script: niet op de lijst van demo-tenants, wist niets"
+reset_fake
+run_script DEMO_ALLOWLISTED=zeewolde-prod
+nothing_wiped
+check "noemt de lijst" grep -q 'staat niet op de lijst van demo-tenants' "$WORK/out"
+finish
+
+start "script: volume met reclaimPolicy Retain, wist niets"
+reset_fake
+printf Retain >"$FAKE/pv.pv-pg"
+run_script
+nothing_wiped
+check "noemt het volume en Retain" grep -q "pv/pv-pg (van pvc/data-nextcloud-postgresql-0) heeft reclaimPolicy 'Retain'" "$WORK/out"
+finish
+
+start "script: PV niet te lezen, wist niets"
+reset_fake
+rm "$FAKE/pv.pv-nc"
+run_script
+nothing_wiped
+check "noemt de onbekende reclaimPolicy" grep -q 'de reclaimPolicy is onbekend' "$WORK/out"
 finish
 
 start "script: Nextcloud stilgezet (0 replica's) wist niets"

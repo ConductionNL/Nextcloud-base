@@ -10,21 +10,30 @@ erin. Alles wat bezoekers overdag maakten (accounts, verzoeken, dossiers,
 uploads) is dan weg. Er is geen momentopname en geen extern hulpmiddel: de
 tenant wordt opnieuw opgebouwd uit git, net als op de eerste dag.
 
-Aanzetten is één blok in het tenantbestand: `tenant.components.demoRebuild`.
+Aanzetten vraagt twee dingen, van twee eigenaren: de tenant staat op de lijst
+van demo-tenants van het platform (`nextcloud-platform/values/demo-rebuild-tenants.yaml`),
+en zijn eigen tenantbestand zet `tenant.components.demoRebuild` aan. Een
+tenantbestand alleen kan de herbouw dus nooit aanzetten, ook niet op een
+productie-tenant van een klant.
 
 ## Hoe het werkt
 
-De ApplicationSet `nextcloud-tenant-demo-rebuild` maakt voor elke tenant met
-`components.demoRebuild.enabled: true` een eigen Application,
-`nc-<tenant>-demo-rebuild`, met de chart `charts/tenant-demo-rebuild`. Die
-chart levert een CronJob, een ServiceAccount met een Role, een ConfigMap met
-het script en een NetworkPolicy. De tenant-Application `nc-<tenant>` verandert
+De ApplicationSet `nextcloud-tenant-demo-rebuild` is een matrix: per tenant op
+de lijst van demo-tenants leest hij alleen dat ene tenantbestand, en de
+post-selector houdt alleen `components.demoRebuild.enabled: true` over. Zo'n
+tenant krijgt een eigen Application, `nc-<tenant>-demo-rebuild`, met de chart
+`charts/tenant-demo-rebuild`. Die chart levert een CronJob, een ServiceAccount
+met een Role, een ClusterRole met binding (alleen `get` op
+persistentvolumes), een ConfigMap met het script en een NetworkPolicy. De
+chart en het script controleren zelf nog eens dat de tenant op de lijst
+staat. De tenant-Application `nc-<tenant>` verandert
 niet.
 
 Elke nacht doet de Job (`files/demo-rebuild.sh`):
 
-1. Controles: de bevestiging, de namespace, beide workloads op minstens 1
-   replica, beide PVC's aanwezig. Faalt er een, dan stopt hij met
+1. Controles: de lijst van demo-tenants, de bevestiging, de namespace, beide
+   workloads op minstens 1 replica, beide PVC's aanwezig, en beide volumes met
+   `reclaimPolicy: Delete` (zie hieronder). Faalt er een, dan stopt hij met
    "Er is niets gewist." en draait de tenant gewoon door.
 2. Zet `pvc/nextcloud-nextcloud` (datamap, config, apps) en
    `pvc/data-nextcloud-postgresql-0` (database) op verwijderen en schaalt
@@ -48,8 +57,21 @@ een oud volume, wat Argo ook doet.
 Wat blijft staan: `nextcloud-secrets` (ESO of script), dus ook het
 adminwachtwoord; het certificaat; de Ingress; de Service. Wat de Job mag: de
 Deployment en de StatefulSet lezen en schalen, de twee PVC's en de
-Postgres-pod lezen en verwijderen, alles op naam. Geen `pods/exec`, geen
-secrets, niets aanmaken.
+Postgres-pod lezen en verwijderen, alles op naam; daarnaast `get` (geen
+`list`) op persistentvolumes, om de reclaimPolicy te lezen. Geen `pods/exec`,
+geen secrets, niets aanmaken. De egress van de Job gaat alleen naar DNS en
+naar de adressen van de API-server in `apiServer.cidrs`.
+
+### Reclaim policy
+
+`values/common.yaml` gebruikt `storageClass: ""`, dus de standaard van het
+cluster. Is de `reclaimPolicy` daarvan `Retain`, dan blijft na het wissen elk
+oud volume als Released PV staan, met de demo-data van die dag erop: elke
+nacht twee erbij. De Job leest daarom voor het wissen het PV achter elke PVC
+en weigert ("Er is niets gewist.") als de policy niet `Delete` is, of als het
+PV niet te lezen is. Hij verwijdert zelf geen PV's: die hebben geen vaste
+naam, dus dat recht zou voor alle PV's van het cluster gelden. Staat het
+cluster op `Retain`, zet dan de StorageClass (of de twee PV's) op `Delete`.
 
 ## Aanzetten
 
@@ -68,7 +90,20 @@ startupProbe:
   failureThreshold: 360
 ```
 
+Eerst de lijst, in een platform-PR (`classify-change.sh` ziet een wijziging
+aan dat bestand als platform; CODEOWNERS dekt het):
+
+```yaml
+- demoTenant: zuiddrecht-prod
+  reason: >-
+    Demogemeente Zuiddrecht, een publieke demo met alleen voorbeelddata.
+```
+
+Zet daar alleen een publieke demo zonder echte gegevens op, met de reden.
+
 `validate-values.sh` weigert het blok als:
+
+- de tenant niet op de lijst van demo-tenants staat;
 
 - `enabled` geen echte boolean is (`"true"`, `yes` en `~` niet; `True` telt als
   aan en wordt dus ook gecontroleerd);
@@ -94,6 +129,12 @@ het venster en canary. Uitzetten blijft tenant-additief, zodat stoppen snel
 kan.
 
 Voorwaarden:
+
+- `apiServer.cidrs` in `charts/tenant-demo-rebuild/values.yaml` is ingevuld met
+  de adressen van de Kubernetes API-server van het cluster. Die staan niet in
+  deze repo; leeg rendert de chart niet. Haal ze uit
+  `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes`
+  plus het ClusterIP van de service `default/kubernetes`.
 
 - De ApplicationSet zelf komt binnen via `nextcloud-platform-bootstrap` (geen
   `automated`); die moet een mens syncen.

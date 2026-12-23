@@ -13,11 +13,16 @@ OpenRegister. Vervangt de momentopname-aanpak van #147 (besluit Ruben,
 23 december 2026): geen gouden momentopname, geen `pods/exec`, geen
 admission policy.
 
-De Job mag alleen schalen en de twee PVC's en de Postgres-pod weghalen, op
-naam. `validate-values.sh` controleert het blok (bevestiging, boolean,
+Alleen tenants op de lijst van demo-tenants van het platform
+(`nextcloud-platform/values/demo-rebuild-tenants.yaml`, met zuiddrecht-prod)
+kunnen het aanzetten; een tenantbestand alleen kan het niet. De Job mag
+alleen schalen en de twee PVC's en de Postgres-pod weghalen, op naam, en de
+PV's lezen: hij weigert als een volume niet op `reclaimPolicy: Delete` staat.
+Egress alleen naar DNS en de API-server (`apiServer.cidrs`, per cluster in te
+vullen). `validate-values.sh` controleert het blok (bevestiging, boolean,
 een start tussen 02:00 en 02:42, alleen eigen Postgres, geen S3, een
 opstartbudget van minstens een uur); `classify-change.sh` maakt aanzetten tot
-een platformwijziging. Nieuwe suite `tests/run-demo-rebuild-tests.sh` (25
-cases) en 29 validator-cases. Geen bestaande tenant verandert: geen enkel
+een platformwijziging. Nieuwe suite `tests/run-demo-rebuild-tests.sh` (33
+cases) en 31 validator-cases. Geen bestaande tenant verandert: geen enkel
 tenantbestand heeft `tenant.components`, en de tenant-ApplicationSet is niet
 aangeraakt. Zie `docs/DEMO-REBUILD.md`.

@@ -115,10 +115,11 @@ wait_until() { # <timeout> <omschrijving> <commando...>
 # ---------------------------------------------------------------------------
 # 1. Controles. Elke fout hier eindigt op "Er is niets gewist." (on_exit).
 # ---------------------------------------------------------------------------
-for v in TENANT_NAME CONFIRM_WIPE POD_NAMESPACE NC_DEPLOYMENT NC_PVC PG_STATEFULSET PG_PVC PG_POD; do
+for v in TENANT_NAME CONFIRM_WIPE DEMO_ALLOWLISTED POD_NAMESPACE NC_DEPLOYMENT NC_PVC PG_STATEFULSET PG_PVC PG_POD; do
     [ -n "${!v:-}" ] || die "$v is leeg."
 done
 [ "$CONFIRM_WIPE" = "$TENANT_NAME" ] || die "CONFIRM_WIPE ('$CONFIRM_WIPE') is niet de tenantnaam '$TENANT_NAME'."
+[ "$DEMO_ALLOWLISTED" = "$TENANT_NAME" ] || die "Tenant '$TENANT_NAME' staat niet op de lijst van demo-tenants (DEMO_ALLOWLISTED is '$DEMO_ALLOWLISTED')."
 [ "$POD_NAMESPACE" = "$TENANT_NAME" ] || die "Deze Job draait in namespace '$POD_NAMESPACE', niet in die van tenant '$TENANT_NAME'."
 
 NC_REPLICAS="$(replicas_of "deployment/$NC_DEPLOYMENT")" || die "deployment/$NC_DEPLOYMENT niet gevonden."
@@ -132,6 +133,22 @@ NC_OLD_UID="$(pvc_uid "$NC_PVC")" || die "pvc/$NC_PVC niet te lezen."
 PG_OLD_UID="$(pvc_uid "$PG_PVC")" || die "pvc/$PG_PVC niet te lezen."
 [ -n "$NC_OLD_UID" ] || die "pvc/$NC_PVC bestaat niet; de tenant is niet in een staat die deze Job kent."
 [ -n "$PG_OLD_UID" ] || die "pvc/$PG_PVC bestaat niet; de tenant is niet in een staat die deze Job kent."
+
+# Een volume met reclaimPolicy Retain blijft na het verwijderen van de PVC als
+# Released PV staan: elke nacht twee volumes erbij, met de demo-data van die
+# dag erop. Deze Job mag geen PV's verwijderen (die hebben geen vaste naam),
+# dus hij weigert. Een PV die niet te lezen is, telt ook als weigeren.
+check_reclaim() { # <pvc>
+    local pv policy
+    pv="$(k get pvc "$1" -o 'jsonpath={.spec.volumeName}')" || die "pvc/$1 niet te lezen."
+    [ -n "$pv" ] || die "pvc/$1 is niet aan een volume gebonden."
+    policy="$(k get pv "$pv" -o 'jsonpath={.spec.persistentVolumeReclaimPolicy}')" \
+        || die "pv/$pv (van pvc/$1) niet te lezen; de reclaimPolicy is onbekend."
+    [ "$policy" = "Delete" ] \
+        || die "pv/$pv (van pvc/$1) heeft reclaimPolicy '$policy', niet Delete. Na het wissen bleef dat volume als Released PV staan, met de demo-data erop; elke nacht twee erbij. Zet de StorageClass of het PV op Delete, of ruim op het platform op."
+}
+check_reclaim "$NC_PVC"
+check_reclaim "$PG_PVC"
 
 log "Herbouw van $TENANT_NAME: Nextcloud $NC_REPLICAS, Postgres $PG_REPLICAS replica's; pvc/$NC_PVC ($NC_OLD_UID), pvc/$PG_PVC ($PG_OLD_UID)."
 
