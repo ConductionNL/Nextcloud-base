@@ -11,6 +11,6 @@ tenant:
     demoRebuild:
       enabled: true
       confirmWipe: zuiddrecht-prod
-      schedule: "0 22 * * 1-5"
+      schedule: "43 2 * * *"
 startupProbe:
   failureThreshold: 360

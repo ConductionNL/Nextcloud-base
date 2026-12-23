@@ -81,7 +81,7 @@ spec:
             demoRebuild:
               enabled: true
               confirmWipe: {{ default "" $dr.confirmWipe | toJson }}
-              schedule: {{ default "30 1 * * *" $dr.schedule | toJson }}
+              schedule: {{ default "0 2 * * *" $dr.schedule | toJson }}
 
       # Altijd de namespace met de naam van de tenant, nooit tenant.namespace:
       # een overgenomen of verkeerde namespace-override kan de Job zo niet bij

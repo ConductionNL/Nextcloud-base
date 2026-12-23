@@ -96,13 +96,12 @@ kinds="$(grep -E '^kind:' "$WORK/on.yaml" | sort | tr '\n' ' ')"
 check "kinds ($kinds)" test "$kinds" = "kind: ConfigMap kind: CronJob kind: NetworkPolicy kind: Role kind: RoleBinding kind: ServiceAccount "
 check "alles in de namespace van de tenant" test "$(yq -N '.metadata.namespace' "$WORK/on.yaml" | sort -u)" = "zuiddrecht-prod"
 cj() { yq -N "select(.kind == \"CronJob\") | $1" "$WORK/on.yaml"; }
-check "schema default 30 1 * * *" test "$(cj .spec.schedule)" = "30 1 * * *"
+check "schema default 0 2 * * *" test "$(cj .spec.schedule)" = "0 2 * * *"
 check "tijdzone Europe/Amsterdam" test "$(cj .spec.timeZone)" = "Europe/Amsterdam"
 check "concurrencyPolicy Forbid" test "$(cj .spec.concurrencyPolicy)" = "Forbid"
 check "backoffLimit 0" test "$(cj .spec.jobTemplate.spec.backoffLimit)" = "0"
-check "deadline 7200" test "$(cj .spec.jobTemplate.spec.activeDeadlineSeconds)" = "7200"
-check "budget van het script past binnen de deadline" test \
-    "$(yq '.job.goneTimeoutSeconds + .job.postgresReadyTimeoutSeconds + .job.nextcloudReadyTimeoutSeconds < .job.activeDeadlineSeconds' "$CHART/values.yaml")" = "true"
+check "deadline 7140 bij start 02:00" test "$(cj .spec.jobTemplate.spec.activeDeadlineSeconds)" = "7140"
+check "startingDeadlineSeconds 60" test "$(cj .spec.startingDeadlineSeconds)" = "60"
 check "image op tag en digest" test "$(cj '.spec.jobTemplate.spec.template.spec.containers[0].image')" = \
     "alpine/k8s:1.29.2@sha256:a51aa37f0a34ff827c7f2f9cb7f6fbb8f0e290fa625341be14c2fcc4b1880f60"
 check "pod-label past op de NetworkPolicy" test \
@@ -115,6 +114,34 @@ check "geen requests (Resource Policy)" not grep -q 'requests:' "$WORK/on.yaml"
 # afsluitende regeleindes weg, de rest moet byte-gelijk zijn.
 check "script in ConfigMap gelijk aan files/demo-rebuild.sh" test \
     "$(yq 'select(.kind == "ConfigMap") | .data["demo-rebuild.sh"]' "$WORK/on.yaml")" = "$(cat "$SCRIPT")"
+finish
+
+start "chart: de run is om 04:00 klaar, voor elke toegestane startminuut"
+# Per startminuut M: start (02:M) + te laat starten + deadline <= 04:00, en de
+# wachttijden van het script passen binnen de deadline met minstens een uur
+# voor Nextcloud.
+for m in 0 1 15 30 41 42; do
+    helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set-string "demoRebuild.schedule=$m 2 * * *" >"$WORK/m.yaml"
+    d="$(yq -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.activeDeadlineSeconds' "$WORK/m.yaml")"
+    late="$(yq -N 'select(.kind == "CronJob") | .spec.startingDeadlineSeconds' "$WORK/m.yaml")"
+    envv() { yq -N "select(.kind == \"CronJob\") | .spec.jobTemplate.spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" "$WORK/m.yaml"; }
+    gone="$(envv GONE_TIMEOUT)"; pg="$(envv PG_READY_TIMEOUT)"; nc="$(envv NC_READY_TIMEOUT)"
+    check "02:$m deadline is 7140 - 60 x $m" test "$d" = "$((7140 - 60 * m))"
+    check "02:$m klaar om 04:00 ($((2 * 3600 + 60 * m + late + d)) s na middernacht)" test $((2 * 3600 + 60 * m + late + d)) -le $((4 * 3600))
+    check "02:$m wachttijden passen in de deadline" test $((gone + pg + nc)) -lt "$d"
+    check "02:$m Nextcloud krijgt minstens een uur ($nc s)" test "$nc" -ge 3600
+done
+finish
+
+start "chart: een start buiten 02:00 tot en met 02:42 rendert niet"
+for sch in "43 2 * * *" "59 2 * * *" "30 1 * * *" "0 3 * * *" "0 22 * * *" "*/5 2 * * *" "0 2,3 * * *" "@daily"; do
+    # Via een values-bestand: --set splitst op komma's.
+    printf 'demoRebuild:\n  schedule: "%s"\n' "$sch" >"$WORK/sch.yaml"
+    check "weigert '$sch'" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" -f "$WORK/sch.yaml" >/dev/null 2>&1
+    check "'$sch': de melding noemt 02:00 tot 04:00" grep -q '02:00 en 04:00' <(helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" -f "$WORK/sch.yaml" 2>&1 || true)
+done
+check "maxStartMinute gelijk aan de validator" grep -qx 'DEMO_REBUILD_MAX_START_MINUTE=42' "$REPO_ROOT/nextcloud-platform/scripts/validate-values.sh"
+check "maxStartMinute in de chart 42" test "$(yq .job.maxStartMinute "$CHART/values.yaml")" = "42"
 finish
 
 start "chart: de Role mag alleen schalen en de twee PVC's en de Postgres-pod weghalen"
@@ -160,15 +187,16 @@ tenant:
     demoRebuild:
       enabled: true
       confirmWipe: zuiddrecht-prod
-      schedule: "15 0 * * *"
+      schedule: "15 2 * * *"
 EOF
 render_appset_values "$WORK/t1.yaml" >"$WORK/v1.yaml"
 check "tenant.name" test "$(yq .tenant.name "$WORK/v1.yaml")" = "zuiddrecht-prod"
 check "confirmWipe" test "$(yq .demoRebuild.confirmWipe "$WORK/v1.yaml")" = "zuiddrecht-prod"
-check "schedule" test "$(yq .demoRebuild.schedule "$WORK/v1.yaml")" = "15 0 * * *"
+check "schedule" test "$(yq .demoRebuild.schedule "$WORK/v1.yaml")" = "15 2 * * *"
 helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/v1.yaml" >"$WORK/v1.manifests.yaml"
 check "chart rendert met deze values" kubeconform -strict "$WORK/v1.manifests.yaml" >/dev/null
-check "schema komt door" test "$(yq -N 'select(.kind == "CronJob") | .spec.schedule' "$WORK/v1.manifests.yaml")" = "15 0 * * *"
+check "schema komt door" test "$(yq -N 'select(.kind == "CronJob") | .spec.schedule' "$WORK/v1.manifests.yaml")" = "15 2 * * *"
+check "deadline volgt de minuut" test "$(yq -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.activeDeadlineSeconds' "$WORK/v1.manifests.yaml")" = "6240"
 finish
 
 start "appset: minimaal blok krijgt het default-schema"
@@ -182,8 +210,8 @@ tenant:
       confirmWipe: demo-accept
 EOF
 render_appset_values "$WORK/t2.yaml" >"$WORK/v2.yaml"
-check "schedule default" test "$(yq .demoRebuild.schedule "$WORK/v2.yaml")" = "30 1 * * *"
-check "chart-default gelijk aan appset-default" test "$(yq .demoRebuild.schedule "$CHART/values.yaml")" = "30 1 * * *"
+check "schedule default" test "$(yq .demoRebuild.schedule "$WORK/v2.yaml")" = "0 2 * * *"
+check "chart-default gelijk aan appset-default" test "$(yq .demoRebuild.schedule "$CHART/values.yaml")" = "0 2 * * *"
 finish
 
 start "appset: een waarde met aanhalingsteken en regeleinde blijft één string"
@@ -250,7 +278,7 @@ check "gewone tenantwijziging blijft tenant-additive" test "$(classify "$CR" "$c
 printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoRebuild:\n      enabled: true\n      confirmWipe: zuiddrecht-prod\n' >"$TF"
 c_on="$(commit_tf on)"
 check "aanzetten is platform" test "$(classify "$CR" "$c_other" "$c_on")" = "platform"
-printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoRebuild:\n      enabled: True\n      confirmWipe: zuiddrecht-prod\n      schedule: "0 23 * * *"\n' >"$TF"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoRebuild:\n      enabled: True\n      confirmWipe: zuiddrecht-prod\n      schedule: "30 2 * * *"\n' >"$TF"
 c_change="$(commit_tf change)"
 check "wijzigen terwijl aan (True) is platform" test "$(classify "$CR" "$c_on" "$c_change")" = "platform"
 printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoRebuild:\n      enabled: false\n' >"$TF"

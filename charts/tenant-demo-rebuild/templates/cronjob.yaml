@@ -17,7 +17,7 @@ spec:
   schedule: {{ .Values.demoRebuild.schedule | quote }}
   timeZone: {{ .Values.demoRebuild.timeZone | quote }}
   concurrencyPolicy: Forbid
-  startingDeadlineSeconds: 1800
+  startingDeadlineSeconds: {{ .Values.job.startingDeadlineSeconds }}
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
   jobTemplate:
@@ -26,7 +26,8 @@ spec:
         {{- include "demo-rebuild.labels" . | nindent 8 }}
     spec:
       backoffLimit: 0
-      activeDeadlineSeconds: {{ .Values.job.activeDeadlineSeconds }}
+      # Uiterlijk 04:00 klaar; zie job in values.yaml.
+      activeDeadlineSeconds: {{ include "demo-rebuild.deadlineSeconds" . }}
       template:
         metadata:
           labels:
@@ -73,7 +74,7 @@ spec:
                 - name: PG_READY_TIMEOUT
                   value: {{ .Values.job.postgresReadyTimeoutSeconds | quote }}
                 - name: NC_READY_TIMEOUT
-                  value: {{ .Values.job.nextcloudReadyTimeoutSeconds | quote }}
+                  value: {{ include "demo-rebuild.nextcloudReadySeconds" . | quote }}
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true

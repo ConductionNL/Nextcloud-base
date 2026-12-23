@@ -61,7 +61,7 @@ tenant:
     demoRebuild:
       enabled: true
       confirmWipe: zuiddrecht-prod   # letterlijk tenant.name
-      schedule: "30 1 * * *"         # optioneel, Europe/Amsterdam
+      schedule: "0 2 * * *"          # optioneel, 02:00 tot en met 02:42
 
 # Elke nacht een eerste installatie: het opstartbudget moet die dragen.
 startupProbe:
@@ -79,10 +79,9 @@ startupProbe:
 - de bestanden in S3 staan (`tenant.canary`, `nextcloud.objectStore.s3` of een
   objectstore-config) of er een aparte data-PVC is
   (`persistence.nextcloudData.enabled`);
-- het schema geen vijf velden heeft, minuut of uur geen enkel getal is, of de
-  start buiten 18:00 tot en met 01:59 valt. De Job mag twee uur lopen en moet
-  klaar zijn voor het onderhoudsvenster van Nextcloud (03:00 tot 07:00 UTC,
-  `maintenance_window_start` in `values/common.yaml`);
+- het schema buiten het herbouwvenster valt (zie hieronder): geen vijf
+  velden, een ander uur dan 2, een minuut die geen enkel getal is, of een
+  start na 02:42. De chart weigert zo'n schema ook zelf te renderen;
 - het opstartbudget (`initialDelaySeconds + periodSeconds x failureThreshold`
   van de startupProbe, uit tenantbestand, env en common) onder 3600 seconden
   ligt. Gemeten op 22 december 2026: een eerste installatie met 16 apps duurt
@@ -104,10 +103,47 @@ Voorwaarden:
 - `nc-<tenant>` moet `selfHeal` aan hebben (de ApplicationSet
   `nextcloud-tenants` zet dat voor elke tenant).
 
+## Het herbouwvenster: 02:00 tot 04:00
+
+Demo-omgevingen worden herbouwd tussen 02:00 en 04:00 Europe/Amsterdam
+(besluit Ruben, 23 december 2026). Om 04:00 begint in de winter ook het
+onderhoudsvenster van Nextcloud (03:00 tot 07:00 UTC,
+`maintenance_window_start` in `values/common.yaml`).
+
+De run moet dus na 02:00 starten en om 04:00 klaar zijn. De chart rekent de
+deadline van de Job uit de startminuut M van het schema (02:M):
+
+```
+activeDeadlineSeconds = 7200 - 60 (startingDeadlineSeconds) - 60 x M
+```
+
+`startingDeadlineSeconds: 60` zit erin, zodat ook een Job die tot een minuut te
+laat start om 04:00 klaar is. Binnen de deadline wacht het script ten hoogste
+300 s op de oude PVC's en 600 s op Postgres, met 120 s marge voor de rest;
+Nextcloud krijgt wat overblijft (`7140 - 60 x M - 1020`). Dat moet minstens een
+uur zijn (de eerste installatie, gemeten ongeveer 45 minuten, en hetzelfde uur
+dat de startupProbe moet dragen). Dat lukt tot en met minuut 42:
+
+| Start | activeDeadlineSeconds | Wachttijd Nextcloud | Uiterlijk klaar |
+|---|---|---|---|
+| 02:00 | 7140 | 6120 s | 04:00 |
+| 02:30 | 5340 | 4320 s | 04:00 |
+| 02:42 | 4620 | 3600 s | 04:00 |
+| 02:43 of later | geweigerd | | |
+
+Een run die om 04:00 nog niet klaar is, stopt (de Job faalt); de trap zet de
+replica's terug, de installatie in de pod loopt door.
+
+Zomertijd: op de laatste zondag van maart bestaat 02:00 tot 03:00 niet. Hoe
+de CronJob-controller daar met een schema om 02:M omgaat (overslaan of om
+03:00 starten) is niet op het cluster nagegaan; in het tweede geval loopt die
+ene run tot uiterlijk 05:00. In oktober valt 02:00 tot 03:00 twee keer; de
+controller start de run één keer.
+
 ## Wat het kost
 
-Elke nacht is de tenant ongeveer drie kwartier weg: zo lang duurt een eerste
-installatie met de apps van zuiddrecht-prod. Elke nacht haalt de hook alle
+Elke nacht is de tenant ongeveer drie kwartier weg, tussen 02:00 en 04:00: zo
+lang duurt een eerste installatie met de apps van zuiddrecht-prod. Elke nacht haalt de hook alle
 gepinde apps opnieuw van GitHub; valt GitHub weg of zit een release niet meer
 op zijn plek, dan komt de tenant zonder die app op en faalt de Job op de
 wachttijd.

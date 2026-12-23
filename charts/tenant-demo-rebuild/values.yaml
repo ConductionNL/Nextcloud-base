@@ -14,13 +14,13 @@ demoRebuild:
   # is overgenomen, rendert dan niet in plaats van een gemeente te wissen.
   confirmWipe: ""
 
-  # Kubernetes CronJob-syntax in timeZone. Het onderhoudsvenster van Nextcloud
-  # (maintenance_window_start 3 in values/common.yaml) loopt van 03:00 tot 07:00
-  # UTC. 01:30 Europe/Amsterdam is 00:30 UTC in de winter en 23:30 UTC in de
-  # zomer; met de deadline van de Job (twee uur, hieronder) is de run in beide
-  # seizoenen klaar voor 03:00 UTC. validate-values.sh staat daarom alleen de
-  # uren 18 tot en met 23 en 0 tot en met 1 toe.
-  schedule: "30 1 * * *"
+  # Kubernetes CronJob-syntax in timeZone. Demo-omgevingen worden herbouwd
+  # tussen 02:00 en 04:00 Europe/Amsterdam (besluit Ruben, 23 december 2026);
+  # om 04:00 begint in de winter ook het onderhoudsvenster van Nextcloud
+  # (03:00 tot 07:00 UTC). De start moet daarom 02:00 tot en met 02:42 zijn;
+  # de deadline van de Job volgt uit de startminuut (zie job hieronder).
+  # validate-values.sh en de chart weigeren elk ander schema.
+  schedule: "0 2 * * *"
   timeZone: Europe/Amsterdam
 
 # Wat de Job aanraakt. Vast door fullnameOverride "nextcloud" in de
@@ -44,14 +44,29 @@ image:
   pullPolicy: IfNotPresent
 
 job:
-  # Budget van het script: oude volumes weg (gone 600 s), Postgres klaar
-  # (900 s), Nextcloud klaar (4500 s, de eerste installatie met de app-hook en
-  # de demo-data; gemeten 22 december: ongeveer 45 minuten voor 16 apps). Samen
-  # 6000 s, binnen de deadline van 7200 s.
-  activeDeadlineSeconds: 7200
-  goneTimeoutSeconds: 600
-  postgresReadyTimeoutSeconds: 900
-  nextcloudReadyTimeoutSeconds: 4500
+  # Alles moet om 04:00 klaar zijn. Daarom volgt de deadline uit de startminuut
+  # M van het schema (02:M):
+  #
+  #   activeDeadlineSeconds = windowSeconds - startingDeadlineSeconds - 60 x M
+  #                         = 7200 - 60 - 60 x M
+  #
+  # startingDeadlineSeconds telt mee: een Job die tot een minuut te laat start,
+  # is nog steeds om 04:00 klaar. Binnen die deadline wacht het script ten
+  # hoogste goneTimeoutSeconds op de oude PVC's, postgresReadyTimeoutSeconds op
+  # Postgres en marginSeconds voor de rest (kubectl-aanroepen, de trap);
+  # Nextcloud krijgt wat overblijft. Dat moet minstens
+  # minNextcloudReadySeconds zijn (de eerste installatie, gemeten ongeveer 45
+  # minuten, met hetzelfde uur als het opstartbudget van de startupProbe), en
+  # dat lukt tot en met minuut maxStartMinute:
+  #
+  #   7140 - 60 x 42 - 300 - 600 - 120 = 3600
+  windowSeconds: 7200
+  startingDeadlineSeconds: 60
+  goneTimeoutSeconds: 300
+  postgresReadyTimeoutSeconds: 600
+  marginSeconds: 120
+  minNextcloudReadySeconds: 3600
+  maxStartMinute: 42
   # Tijd voor de opruiming na SIGTERM (replica's terugzetten).
   terminationGracePeriodSeconds: 60
 

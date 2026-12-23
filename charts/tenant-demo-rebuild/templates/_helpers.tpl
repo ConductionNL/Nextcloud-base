@@ -12,6 +12,35 @@ roept dit aan, zodat er nooit een half gerenderde set ontstaat.
 {{- if ne .Release.Namespace .Values.tenant.name -}}
 {{- fail (printf "De release staat in namespace %q, niet in die van tenant %q. Deze component wist alleen zijn eigen tenant; er wordt niets gerenderd." .Release.Namespace .Values.tenant.name) -}}
 {{- end -}}
+{{- $m := include "demo-rebuild.startMinute" . | int -}}
+{{- if gt $m (int .Values.job.maxStartMinute) -}}
+{{- fail (printf "demoRebuild.schedule %q start om 02:%02d; de herbouw moet tussen 02:00 en 04:00 (Europe/Amsterdam) klaar zijn en mag daarom ten laatste om 02:%02d starten." .Values.demoRebuild.schedule $m (int .Values.job.maxStartMinute)) -}}
+{{- end -}}
+{{- if lt (include "demo-rebuild.nextcloudReadySeconds" . | int) (int .Values.job.minNextcloudReadySeconds) -}}
+{{- fail "De wachttijd voor Nextcloud past niet binnen 02:00 tot 04:00; controleer job.* in values.yaml." -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Startminuut M van een schema "M 2 * * *". Een ander uur of een minuutveld dat
+geen enkel getal is, rendert niet: de herbouw hoort in 02:00 tot 04:00.
+*/}}
+{{- define "demo-rebuild.startMinute" -}}
+{{- $f := splitList " " .Values.demoRebuild.schedule -}}
+{{- if or (ne (len $f) 5) (not (regexMatch "^[0-9]{1,2}$" (index $f 0))) (ne (index $f 1) "2") -}}
+{{- fail (printf "demoRebuild.schedule %q moet om 02:MM starten (vijf velden, minuut een getal, uur 2): demo-omgevingen worden herbouwd tussen 02:00 en 04:00 (Europe/Amsterdam)." .Values.demoRebuild.schedule) -}}
+{{- end -}}
+{{- index $f 0 | int -}}
+{{- end -}}
+
+{{/* activeDeadlineSeconds: einde uiterlijk 04:00, ook bij een late start. */}}
+{{- define "demo-rebuild.deadlineSeconds" -}}
+{{- sub (sub (int .Values.job.windowSeconds) (int .Values.job.startingDeadlineSeconds)) (mul 60 (include "demo-rebuild.startMinute" . | int)) -}}
+{{- end -}}
+
+{{/* Wat er binnen de deadline voor Nextcloud overblijft. */}}
+{{- define "demo-rebuild.nextcloudReadySeconds" -}}
+{{- sub (include "demo-rebuild.deadlineSeconds" . | int) (add (int .Values.job.goneTimeoutSeconds) (int .Values.job.postgresReadyTimeoutSeconds) (int .Values.job.marginSeconds)) -}}
 {{- end -}}
 
 {{- define "demo-rebuild.labels" -}}

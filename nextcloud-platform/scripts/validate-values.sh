@@ -626,6 +626,9 @@ DEMO_REBUILD_KEYS=("enabled" "confirmWipe" "schedule")
 # die elke nacht als verse installatie opkomt. Gemeten 22 december 2026: een
 # eerste installatie met 16 apps duurt ongeveer 45 minuten op zuiddrecht-prod.
 DEMO_REBUILD_MIN_STARTUP_SECONDS=3600
+# Laatste startminuut na 02:00; gelijk aan job.maxStartMinute in
+# charts/tenant-demo-rebuild/values.yaml.
+DEMO_REBUILD_MAX_START_MINUTE=42
 
 # Sleutels onder een pad toetsen aan een allowlist.
 check_allowed_keys() {
@@ -711,27 +714,23 @@ validate_demo_rebuild() {
         has_error=1
     fi
 
-    # Vijf velden. Minuut en uur zijn één getal, zodat te controleren is dat de
-    # run buiten het onderhoudsvenster van Nextcloud valt (03:00 tot 07:00 UTC,
-    # maintenance_window_start in values/common.yaml). De Job mag twee uur
-    # lopen; in Europe/Amsterdam is UTC een of twee uur eerder. Een start om
-    # 18:00 tot en met 01:59 is in beide seizoenen klaar voor 03:00 UTC.
+    # Demo-omgevingen worden herbouwd tussen 02:00 en 04:00 Europe/Amsterdam
+    # (besluit Ruben, 23 december 2026). Het schema heeft vijf velden, uur 2 en
+    # een minuut die één getal is. De deadline van de Job volgt uit die minuut
+    # (charts/tenant-demo-rebuild/values.yaml, job): 7140 - 60 x minuut, zodat
+    # de run om 04:00 klaar is. Nextcloud houdt dan minstens een uur voor de
+    # eerste installatie tot en met minuut DEMO_REBUILD_MAX_START_MINUTE.
     local schedule_type schedule
     schedule_type=$(yq eval "$base.schedule | type" "$file" 2>/dev/null)
     schedule=$(yq eval "$base.schedule // \"\"" "$file" 2>/dev/null)
     if [ "$schedule_type" != "!!null" ] && [ "$schedule_type" != "!!str" ]; then
-        log_error "$file: tenant.components.demoRebuild.schedule moet tekst zijn, bv. \"30 1 * * *\"."
+        log_error "$file: tenant.components.demoRebuild.schedule moet tekst zijn, bv. \"0 2 * * *\"."
         has_error=1
     elif [ -n "$schedule" ]; then
-        if ! [[ "$schedule" =~ ^([0-9]{1,2})\ ([0-9]{1,2})(\ [0-9*/,-]+){3}$ ]]; then
-            log_error "$file: tenant.components.demoRebuild.schedule '$schedule' is geen cron-schema met vijf velden waarvan minuut en uur één getal zijn (bv. \"30 1 * * *\", tijdzone Europe/Amsterdam)."
+        if ! [[ "$schedule" =~ ^([0-9]{1,2})\ 2(\ [0-9*/,-]+){3}$ ]] \
+            || [ $((10#${BASH_REMATCH[1]})) -gt $DEMO_REBUILD_MAX_START_MINUTE ]; then
+            log_error "$file: tenant.components.demoRebuild.schedule '$schedule' valt buiten het herbouwvenster. Demo-omgevingen worden herbouwd tussen 02:00 en 04:00 (Europe/Amsterdam): vijf velden, uur 2, start tussen 02:00 en 02:${DEMO_REBUILD_MAX_START_MINUTE} (bv. \"0 2 * * *\"), zodat de herinstallatie (minstens een uur) om 04:00 klaar is."
             has_error=1
-        else
-            local minute=$((10#${BASH_REMATCH[1]})) hour=$((10#${BASH_REMATCH[2]}))
-            if [ $minute -gt 59 ] || { [ $hour -gt 1 ] && [ $hour -lt 18 ]; } || [ $hour -gt 23 ]; then
-                log_error "$file: tenant.components.demoRebuild.schedule '$schedule' start niet tussen 18:00 en 01:59 (Europe/Amsterdam). Dan kan de herbouw (tot twee uur) in het onderhoudsvenster van Nextcloud lopen, 03:00 tot 07:00 UTC."
-                has_error=1
-            fi
         fi
     fi
 
