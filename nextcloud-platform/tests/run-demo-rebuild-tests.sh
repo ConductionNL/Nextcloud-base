@@ -1,0 +1,495 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: EUPL-1.2
+# role: tool
+#
+# nextcloud-platform/tests/run-demo-rebuild-tests.sh: tests voor de nachtelijke
+# herbouw (charts/tenant-demo-rebuild, de ApplicationSet
+# nextcloud-tenant-demo-rebuild, classify-change.sh en het script
+# charts/tenant-demo-rebuild/files/demo-rebuild.sh).
+#
+# Vier delen:
+#
+#   chart     helm template: uit = leeg, aan = zes geldige resources
+#             (kubeconform -strict), de Role precies zoals bedoeld, een
+#             verkeerde confirmWipe of namespace rendert niet, het script in de
+#             ConfigMap is byte-gelijk aan files/demo-rebuild.sh.
+#   appset    het `values:`-blok van de ApplicationSet, gerenderd met Helm
+#             (Helm en Argo gebruiken allebei text/template met Sprig), plus
+#             selector, destination en opruimen bij uitzetten.
+#   classify  aanzetten is platform, uitzetten en andere tenantwijzigingen niet.
+#   script    demo-rebuild.sh tegen een nep-kubectl die de cluster nabootst:
+#             replica's, PVC's die pas verdwijnen als hun pod weg is, Argo dat
+#             replica's terugzet en de Nextcloud-PVC opnieuw maakt, en een
+#             StatefulSet-pod die zonder PVC blijft hangen.
+#
+# Writes: alleen in een eigen mktemp-map
+# Idempotent: ja
+# Requires: bash, helm, kubeconform, jq, yq (v4), git
+#
+# Usage:
+#   ./run-demo-rebuild-tests.sh            # alle cases
+#   VERBOSE=1 ./run-demo-rebuild-tests.sh  # toon de scriptuitvoer bij een falende case
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+readonly REPO_ROOT="${SCRIPT_DIR}/../.."
+readonly CHART="${REPO_ROOT}/charts/tenant-demo-rebuild"
+readonly SCRIPT="${CHART}/files/demo-rebuild.sh"
+readonly APPSET="${SCRIPT_DIR}/../argo/applicationsets/nextcloud-tenant-demo-rebuild.yaml"
+
+readonly RED='\033[0;31m'
+readonly GREEN='\033[0;32m'
+readonly NC='\033[0m'
+
+PASSED=0
+FAILED=0
+CASE=""
+CASE_OK=1
+
+WORK="$(mktemp -d)"
+readonly WORK
+trap 'rm -rf "$WORK"' EXIT
+
+for tool in helm kubeconform jq yq git; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool ontbreekt" >&2; exit 1; }
+done
+
+start() { CASE="$1"; CASE_OK=1; }
+not() { ! "$@"; }
+check() { # <omschrijving> <commando...>
+    local what="$1"
+    shift
+    if ! "$@"; then
+        printf "${RED}  mis${NC} %s: %s\n" "$CASE" "$what" >&2
+        CASE_OK=0
+    fi
+}
+finish() {
+    if [ "$CASE_OK" -eq 1 ]; then
+        printf "${GREEN}PASS${NC} %s\n" "$CASE"
+        PASSED=$((PASSED + 1))
+    else
+        printf "${RED}FAIL${NC} %s\n" "$CASE" >&2
+        if [ -n "${VERBOSE:-}" ] && [ -f "$WORK/out" ]; then sed 's/^/    /' "$WORK/out" >&2; fi
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Deel 1: chart
+# ---------------------------------------------------------------------------
+
+ON=(--set demoRebuild.enabled=true --set tenant.name=zuiddrecht-prod
+    --set demoRebuild.confirmWipe=zuiddrecht-prod)
+
+start "chart: uit rendert niets"
+out="$(helm template t "$CHART" -n zuiddrecht-prod)"
+check "lege render" test -z "${out//[[:space:]]/}"
+finish
+
+start "chart: aan rendert zes geldige resources"
+helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" >"$WORK/on.yaml"
+check "kubeconform -strict" kubeconform -strict -summary "$WORK/on.yaml" >/dev/null
+kinds="$(grep -E '^kind:' "$WORK/on.yaml" | sort | tr '\n' ' ')"
+check "kinds ($kinds)" test "$kinds" = "kind: ConfigMap kind: CronJob kind: NetworkPolicy kind: Role kind: RoleBinding kind: ServiceAccount "
+check "alles in de namespace van de tenant" test "$(yq -N '.metadata.namespace' "$WORK/on.yaml" | sort -u)" = "zuiddrecht-prod"
+cj() { yq -N "select(.kind == \"CronJob\") | $1" "$WORK/on.yaml"; }
+check "schema default 30 1 * * *" test "$(cj .spec.schedule)" = "30 1 * * *"
+check "tijdzone Europe/Amsterdam" test "$(cj .spec.timeZone)" = "Europe/Amsterdam"
+check "concurrencyPolicy Forbid" test "$(cj .spec.concurrencyPolicy)" = "Forbid"
+check "backoffLimit 0" test "$(cj .spec.jobTemplate.spec.backoffLimit)" = "0"
+check "deadline 7200" test "$(cj .spec.jobTemplate.spec.activeDeadlineSeconds)" = "7200"
+check "budget van het script past binnen de deadline" test \
+    "$(yq '.job.goneTimeoutSeconds + .job.postgresReadyTimeoutSeconds + .job.nextcloudReadyTimeoutSeconds < .job.activeDeadlineSeconds' "$CHART/values.yaml")" = "true"
+check "image op tag en digest" test "$(cj '.spec.jobTemplate.spec.template.spec.containers[0].image')" = \
+    "alpine/k8s:1.29.2@sha256:a51aa37f0a34ff827c7f2f9cb7f6fbb8f0e290fa625341be14c2fcc4b1880f60"
+check "pod-label past op de NetworkPolicy" test \
+    "$(cj '.spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/name"]')" = \
+    "$(yq -N 'select(.kind == "NetworkPolicy") | .spec.podSelector.matchLabels["app.kubernetes.io/name"]' "$WORK/on.yaml")"
+check "NetworkPolicy alleen Egress" test "$(yq -N -o=json -I=0 'select(.kind == "NetworkPolicy") | .spec.policyTypes' "$WORK/on.yaml")" = '["Egress"]'
+check "ServiceAccount zonder automount" test "$(yq -N 'select(.kind == "ServiceAccount") | .automountServiceAccountToken' "$WORK/on.yaml")" = "false"
+check "geen requests (Resource Policy)" not grep -q 'requests:' "$WORK/on.yaml"
+# yq zet er één regeleinde achter; $(...) haalt aan beide kanten alle
+# afsluitende regeleindes weg, de rest moet byte-gelijk zijn.
+check "script in ConfigMap gelijk aan files/demo-rebuild.sh" test \
+    "$(yq 'select(.kind == "ConfigMap") | .data["demo-rebuild.sh"]' "$WORK/on.yaml")" = "$(cat "$SCRIPT")"
+finish
+
+start "chart: de Role mag alleen schalen en de twee PVC's en de Postgres-pod weghalen"
+check "regels exact" test "$(yq -o=json 'select(.kind == "Role") | .rules' "$WORK/on.yaml" | jq -c .)" = \
+    '[{"apiGroups":["apps"],"resources":["deployments","statefulsets"],"resourceNames":["nextcloud","nextcloud-postgresql"],"verbs":["get"]},{"apiGroups":["apps"],"resources":["deployments/scale","statefulsets/scale"],"resourceNames":["nextcloud","nextcloud-postgresql"],"verbs":["get","patch","update"]},{"apiGroups":[""],"resources":["persistentvolumeclaims"],"resourceNames":["nextcloud-nextcloud","data-nextcloud-postgresql-0"],"verbs":["get","delete"]},{"apiGroups":[""],"resources":["pods"],"resourceNames":["nextcloud-postgresql-0"],"verbs":["get","delete"]}]'
+check "geen exec, geen secrets, geen create" not grep -qE 'pods/exec|secrets|"create"|- create' <(yq 'select(.kind == "Role")' "$WORK/on.yaml")
+finish
+
+start "chart: verkeerde bevestiging of namespace rendert niet"
+check "confirmWipe van een andere tenant" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set demoRebuild.confirmWipe=zeewolde-prod >/dev/null 2>&1
+check "namespace van een andere tenant" not helm template t "$CHART" -n zeewolde-prod "${ON[@]}" >/dev/null 2>&1
+check "zonder digest" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set image.digest= >/dev/null 2>&1
+finish
+
+start "chart: de doelnamen kloppen met de gerenderde tenant (nextcloud 8.9.0)"
+# De Role noemt de resources op naam. Die namen komen uit fullnameOverride in
+# nextcloud-tenants en de Postgres-subchart; dit vergelijkt ze met de
+# ApplicationSet en values/db/postgres.yaml.
+check "fullnameOverride nextcloud" grep -qF 'fullnameOverride: "nextcloud"' "$REPO_ROOT/nextcloud-platform/argo/applicationsets/nextcloud-tenants.yaml"
+check "Postgres-subchart aan in db/postgres.yaml" test "$(yq .postgresql.enabled "$REPO_ROOT/nextcloud-platform/values/db/postgres.yaml")" = "true"
+check "Nextcloud-PVC uit de chart (persistence aan, geen aparte data-PVC)" test \
+    "$(yq '.persistence.enabled and (.persistence.nextcloudData.enabled | not)' "$REPO_ROOT/nextcloud-platform/values/common.yaml")" = "true"
+finish
+
+# ---------------------------------------------------------------------------
+# Deel 2: het values-blok en de rest van de ApplicationSet
+# ---------------------------------------------------------------------------
+
+render_appset_values() { # <tenantbestand> -> values op stdout
+    local c="$WORK/appset-chart"
+    rm -rf "$c" && mkdir -p "$c/templates"
+    printf 'apiVersion: v2\nname: appset-values\nversion: 0.0.0\n' >"$c/Chart.yaml"
+    { printf '{{- with .Values }}\n'; yq -r '.spec.template.spec.source.helm.values' "$APPSET"; printf '{{- end }}\n'; } >"$c/templates/values.yaml"
+    helm template a "$c" -f "$1" --show-only templates/values.yaml | sed '1,/^# Source:/d'
+}
+
+start "appset: volledig blok"
+cat >"$WORK/t1.yaml" <<'EOF'
+tenant:
+  name: zuiddrecht-prod
+  environment: prod
+  components:
+    demoRebuild:
+      enabled: true
+      confirmWipe: zuiddrecht-prod
+      schedule: "15 0 * * *"
+EOF
+render_appset_values "$WORK/t1.yaml" >"$WORK/v1.yaml"
+check "tenant.name" test "$(yq .tenant.name "$WORK/v1.yaml")" = "zuiddrecht-prod"
+check "confirmWipe" test "$(yq .demoRebuild.confirmWipe "$WORK/v1.yaml")" = "zuiddrecht-prod"
+check "schedule" test "$(yq .demoRebuild.schedule "$WORK/v1.yaml")" = "15 0 * * *"
+helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/v1.yaml" >"$WORK/v1.manifests.yaml"
+check "chart rendert met deze values" kubeconform -strict "$WORK/v1.manifests.yaml" >/dev/null
+check "schema komt door" test "$(yq -N 'select(.kind == "CronJob") | .spec.schedule' "$WORK/v1.manifests.yaml")" = "15 0 * * *"
+finish
+
+start "appset: minimaal blok krijgt het default-schema"
+cat >"$WORK/t2.yaml" <<'EOF'
+tenant:
+  name: demo-accept
+  environment: accept
+  components:
+    demoRebuild:
+      enabled: true
+      confirmWipe: demo-accept
+EOF
+render_appset_values "$WORK/t2.yaml" >"$WORK/v2.yaml"
+check "schedule default" test "$(yq .demoRebuild.schedule "$WORK/v2.yaml")" = "30 1 * * *"
+check "chart-default gelijk aan appset-default" test "$(yq .demoRebuild.schedule "$CHART/values.yaml")" = "30 1 * * *"
+finish
+
+start "appset: een waarde met aanhalingsteken en regeleinde blijft één string"
+cat >"$WORK/t3.yaml" <<'EOF'
+tenant:
+  name: demo-accept
+  environment: accept
+  components:
+    demoRebuild:
+      enabled: true
+      confirmWipe: "demo-accept\"\nimage:\n  repository: evil/image"
+      schedule: "1 2 * * *\"\nimage: evil"
+EOF
+render_appset_values "$WORK/t3.yaml" >"$WORK/v3.yaml"
+check "geldige YAML" yq '.' "$WORK/v3.yaml" >/dev/null
+check "geen image-sleutel erbij" test "$(yq 'has("image")' "$WORK/v3.yaml")" = "false"
+check "confirmWipe is de letterlijke string" test "$(yq -o=json -I=0 '.demoRebuild.confirmWipe' "$WORK/v3.yaml")" = '"demo-accept\"\nimage:\n  repository: evil/image"'
+# shellcheck disable=SC2016 # het patroon zoekt een letterlijke $dr
+check "geen ongeëscapete \$dr-scalar in het blok" not grep -nE '\{\{[^}]*\$dr\.[a-zA-Z]+[^|}]*\}\}' "$APPSET"
+finish
+
+start "appset: selector, namespace en opruimen bij uitzetten"
+check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0].key' "$APPSET")" = "tenant.components.demoRebuild.enabled"
+check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET")" = '["true"]'
+check "destination is altijd tenant.name" test "$(yq '.spec.template.spec.destination.namespace' "$APPSET")" = "{{ .tenant.name }}"
+check "preserveResourcesOnDeletion false" test "$(yq '.spec.syncPolicy.preserveResourcesOnDeletion' "$APPSET")" = "false"
+check "resources-finalizer in het template" test \
+    "$(yq -o=json -I=0 '.spec.template.metadata.finalizers' "$APPSET")" = '["resources-finalizer.argocd.argoproj.io"]'
+check "automated prune" test "$(yq '.spec.template.spec.syncPolicy.automated.prune' "$APPSET")" = "true"
+check "tenant-operator mag de CronJob niet afvuren" grep -qF 'action/batch/CronJob/*, nextcloud-platform/*-demo-rebuild, deny' \
+    "$REPO_ROOT/nextcloud-platform/argo/projects/nextcloud-platform.yaml"
+finish
+
+start "appset: de tenant-Application heeft selfHeal aan (de herbouw leunt erop)"
+TAS="$REPO_ROOT/nextcloud-platform/argo/applicationsets/nextcloud-tenants.yaml"
+check "selfHeal" test "$(yq '.spec.template.spec.syncPolicy.automated.selfHeal' "$TAS")" = "true"
+check "prune" test "$(yq '.spec.template.spec.syncPolicy.automated.prune' "$TAS")" = "true"
+finish
+
+start "vloot: geen bestaand tenantbestand gebruikt tenant.components"
+check "geen components" test -z "$(yq -N 'select(.tenant.components != null) | filename' "$REPO_ROOT"/nextcloud-platform/values/tenants/tenant-*.yaml)"
+finish
+
+# ---------------------------------------------------------------------------
+# Deel 3: classify-change.sh
+# ---------------------------------------------------------------------------
+
+classify() { # <repo> <base> <head> -> classification
+    (cd "$1" && bash nextcloud-platform/scripts/classify-change.sh "$2" "$3" | sed -n 's/^classification=//p')
+}
+CR="$WORK/classify-repo"
+mkdir -p "$CR/nextcloud-platform/scripts" "$CR/nextcloud-platform/values/tenants"
+cp "$REPO_ROOT/nextcloud-platform/scripts/classify-change.sh" "$CR/nextcloud-platform/scripts/"
+TF="$CR/nextcloud-platform/values/tenants/tenant-zuiddrecht-prod.yaml"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n' >"$TF"
+git -C "$CR" init -q && git -C "$CR" -c user.name=t -c user.email=t@t add -A && git -C "$CR" -c user.name=t -c user.email=t@t commit -qm base
+c_base="$(git -C "$CR" rev-parse HEAD)"
+commit_tf() { git -C "$CR" -c user.name=t -c user.email=t@t commit -qam "$1" && git -C "$CR" rev-parse HEAD; }
+
+start "classify-change: demoRebuild aanzetten is platform, uitzetten en andere wijzigingen niet"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n' >"$TF"
+c_other="$(commit_tf other)"
+check "gewone tenantwijziging blijft tenant-additive" test "$(classify "$CR" "$c_base" "$c_other")" = "tenant-additive"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoRebuild:\n      enabled: true\n      confirmWipe: zuiddrecht-prod\n' >"$TF"
+c_on="$(commit_tf on)"
+check "aanzetten is platform" test "$(classify "$CR" "$c_other" "$c_on")" = "platform"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoRebuild:\n      enabled: True\n      confirmWipe: zuiddrecht-prod\n      schedule: "0 23 * * *"\n' >"$TF"
+c_change="$(commit_tf change)"
+check "wijzigen terwijl aan (True) is platform" test "$(classify "$CR" "$c_on" "$c_change")" = "platform"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n  components:\n    demoRebuild:\n      enabled: false\n' >"$TF"
+c_off="$(commit_tf off)"
+check "uitzetten blijft tenant-additive" test "$(classify "$CR" "$c_change" "$c_off")" = "tenant-additive"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "1"\n' >"$TF"
+c_gone="$(commit_tf gone)"
+check "blok weghalen blijft tenant-additive" test "$(classify "$CR" "$c_off" "$c_gone")" = "tenant-additive"
+finish
+
+# ---------------------------------------------------------------------------
+# Deel 4: het script tegen een nep-kubectl
+# ---------------------------------------------------------------------------
+#
+# De nep-cluster in $FAKE, één bestand per veld:
+#   nc.replicas pg.replicas       spec.replicas
+#   nc.oldpod pg.oldpod           1 zolang de pod op het oude volume draait
+#   nc.uid pg.uid                 uid van de PVC, leeg als hij niet bestaat
+#   nc.deleting pg.deleting       1 als de PVC op verwijderen staat
+#   pg.phase pg.ready             de Postgres-pod
+# Regels, zoals op een cluster:
+#   - een PVC op verwijderen verdwijnt pas als de oude pod weg is
+#   - een oude pod verdwijnt bij replicas 0; een nieuwe pod start nooit op een
+#     PVC die op verwijderen staat
+#   - Argo maakt de Nextcloud-PVC opnieuw zodra de oude weg is (FAKE_ARGO_PVC=0: nooit)
+#   - FAKE_SELFHEAL=1: Argo zet een replica-telling van 0 direct terug
+#   - FAKE_PG_STUCK=1: de StatefulSet-pod blijft Pending zonder PVC tot hij
+#     verwijderd wordt (oudere controller); anders maakt de StatefulSet de PVC
+#   - FAKE_NC_STUCK=1: Nextcloud wordt nooit Ready
+#   - FAKE_TERM_ON=<patroon>: bij een aanroep die erop past krijgt het script SIGTERM
+
+FAKE="$WORK/fake"
+mkdir -p "$WORK/bin"
+cat >"$WORK/bin/kubectl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+S="$FAKE"
+r() { cat "$S/$1"; }
+w() { printf '%s' "$2" >"$S/$1"; }
+[ "$1" = "-n" ] && shift 2
+echo "$*" >>"$S/calls.log"
+if [ -n "${FAKE_TERM_ON:-}" ] && [[ "$*" == *"$FAKE_TERM_ON"* ]] && [ ! -f "$S/termed" ]; then
+    touch "$S/termed"
+    kill -TERM "$(cat "$S/pid")"
+fi
+newuid() { echo "uid-$RANDOM$RANDOM"; }
+# De wereld een stap verder: pods weg, PVC's weg, nieuwe PVC's en pods.
+tick() {
+    local x
+    for x in nc pg; do
+        [ "$(r $x.replicas)" = 0 ] && w $x.oldpod 0
+        if [ "$(r $x.deleting)" = 1 ] && [ "$(r $x.oldpod)" = 0 ]; then
+            w $x.uid ""; w $x.deleting 0
+        fi
+    done
+    if [ -z "$(r nc.uid)" ] && [ "${FAKE_ARGO_PVC:-1}" = 1 ]; then w nc.uid "$(newuid)"; fi
+    if [ "$(r pg.oldpod)" = 0 ] && [ "$(r pg.replicas)" != 0 ]; then
+        if [ -z "$(r pg.uid)" ] && [ "$(r pg.deleting)" = 0 ]; then
+            if [ "${FAKE_PG_STUCK:-0}" = 1 ] && [ ! -f "$S/pg.nudged" ]; then
+                w pg.phase Pending; w pg.ready False
+            else
+                w pg.uid "$(newuid)"; w pg.phase Running; w pg.ready True
+            fi
+        elif [ "$(r pg.deleting)" = 1 ]; then
+            w pg.phase Pending; w pg.ready False
+        fi
+    fi
+}
+tick
+case "$1 $2" in
+    "get deployment/nextcloud")
+        if [[ "$*" == *readyReplicas* ]]; then
+            if [ "${FAKE_NC_STUCK:-0}" = 0 ] && [ "$(r nc.replicas)" != 0 ] && [ -n "$(r nc.uid)" ] \
+                && [ "$(r nc.uid)" != "$(r nc.firstuid)" ] && [ "$(r pg.ready)" = True ]; then
+                r nc.replicas
+            fi
+        else
+            r nc.replicas
+        fi ;;
+    "get statefulset/nextcloud-postgresql") r pg.replicas ;;
+    "get pvc")
+        case "$3" in
+            nextcloud-nextcloud) r nc.uid ;;
+            data-nextcloud-postgresql-0) r pg.uid ;;
+            *) echo "pvc $3 niet toegestaan" >&2; exit 1 ;;
+        esac ;;
+    "get pod")
+        [ "$3" = nextcloud-postgresql-0 ] || { echo "pod $3 niet toegestaan" >&2; exit 1; }
+        if [[ "$*" == *phase* ]]; then
+            if [ "$(r pg.oldpod)" = 1 ]; then echo -n Running; else r pg.phase; fi
+        elif [ "$(r pg.oldpod)" = 1 ]; then echo -n True; else r pg.ready; fi ;;
+    "delete pvc")
+        for p in "${@:3}"; do
+            case "$p" in
+                nextcloud-nextcloud) w nc.deleting 1 ;;
+                data-nextcloud-postgresql-0) w pg.deleting 1 ;;
+                --wait=false) ;;
+                *) echo "pvc $p niet toegestaan" >&2; exit 1 ;;
+            esac
+        done ;;
+    "delete pod")
+        touch "$S/pg.nudged"; w pg.phase ""; w pg.ready False ;;
+    "scale deployment/nextcloud"|"scale statefulset/nextcloud-postgresql")
+        x=nc; [[ "$2" == statefulset/* ]] && x=pg
+        n="${3#--replicas=}"
+        if [ "$n" = 0 ] && [ "${FAKE_SELFHEAL:-0}" = 1 ]; then
+            w $x.oldpod 0      # de oude pod stopt wel
+            n="$(r $x.orig)"   # maar Argo zet de telling terug
+        fi
+        w $x.replicas "$n"; tick ;;
+    *) echo "onverwachte aanroep: $*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$WORK/bin/kubectl"
+
+reset_fake() {
+    rm -rf "$FAKE" && mkdir -p "$FAKE"
+    local x
+    for x in nc pg; do
+        printf 1 >"$FAKE/$x.replicas"; printf 1 >"$FAKE/$x.orig"; printf 1 >"$FAKE/$x.oldpod"
+        printf 0 >"$FAKE/$x.deleting"
+    done
+    printf uid-oud-nc >"$FAKE/nc.uid"; printf uid-oud-nc >"$FAKE/nc.firstuid"
+    printf uid-oud-pg >"$FAKE/pg.uid"
+    printf Running >"$FAKE/pg.phase"; printf True >"$FAKE/pg.ready"
+    : >"$FAKE/calls.log"
+}
+
+# Draai het script; exitcode in $RC, uitvoer in $WORK/out.
+run_script() { # [VAR=waarde ...]
+    set +e
+    env FAKE="$FAKE" KUBECTL="$WORK/bin/kubectl" POLL=0 GONE_TIMEOUT=5 PG_READY_TIMEOUT=5 NC_READY_TIMEOUT=5 \
+        TENANT_NAME=zuiddrecht-prod CONFIRM_WIPE=zuiddrecht-prod POD_NAMESPACE=zuiddrecht-prod \
+        NC_DEPLOYMENT=nextcloud NC_PVC=nextcloud-nextcloud PG_STATEFULSET=nextcloud-postgresql \
+        PG_PVC=data-nextcloud-postgresql-0 PG_POD=nextcloud-postgresql-0 "$@" \
+        bash "$SCRIPT" >"$WORK/out" 2>&1 &
+    echo $! >"$FAKE/pid"
+    wait "$(cat "$FAKE/pid")"
+    RC=$?
+    set -e
+}
+calls() { cat "$FAKE/calls.log"; }
+line_of() { grep -n -m1 -F -- "$1" "$FAKE/calls.log" | cut -d: -f1; }
+nothing_wiped() {
+    check "exit 1" test "$RC" = 1
+    check "eindigt op 'Er is niets gewist.'" grep -q 'Er is niets gewist.$' "$WORK/out"
+    check "geen PVC verwijderd" not grep -q '^delete' "$FAKE/calls.log"
+    check "niets geschaald" not grep -q '^scale' "$FAKE/calls.log"
+}
+
+start "script: normale run geeft twee nieuwe volumes en zet de replica's terug"
+reset_fake
+run_script
+check "exit 0" test "$RC" = 0
+check "nieuwe Nextcloud-PVC" test "$(cat "$FAKE/nc.uid")" != uid-oud-nc
+check "nieuwe Postgres-PVC" test "$(cat "$FAKE/pg.uid")" != uid-oud-pg
+check "Nextcloud weer 1 replica" test "$(cat "$FAKE/nc.replicas")" = 1
+check "Postgres weer 1 replica" test "$(cat "$FAKE/pg.replicas")" = 1
+check "PVC's op verwijderen vóór het schalen" test "$(line_of 'delete pvc')" -lt "$(line_of 'scale deployment/nextcloud --replicas=0')"
+check "nooit exec of secrets" not grep -qE 'exec|secret' "$FAKE/calls.log"
+check "meldt klaar" grep -q 'Klaar: zuiddrecht-prod is opnieuw' "$WORK/out"
+finish
+
+start "script: Argo zet de replica's meteen terug (selfHeal), toch geen pod op een oud volume"
+reset_fake
+run_script FAKE_SELFHEAL=1
+check "exit 0" test "$RC" = 0
+check "nieuwe Nextcloud-PVC" test "$(cat "$FAKE/nc.uid")" != uid-oud-nc
+check "nieuwe Postgres-PVC" test "$(cat "$FAKE/pg.uid")" != uid-oud-pg
+finish
+
+start "script: een Postgres-pod die zonder PVC blijft hangen krijgt één duw"
+reset_fake
+run_script FAKE_PG_STUCK=1
+check "exit 0" test "$RC" = 0
+check "pod één keer verwijderd" test "$(grep -c '^delete pod nextcloud-postgresql-0' "$FAKE/calls.log")" = 1
+check "nieuwe Postgres-PVC" test "$(cat "$FAKE/pg.uid")" != uid-oud-pg
+finish
+
+start "script: verkeerde bevestiging wist niets"
+reset_fake
+run_script CONFIRM_WIPE=zeewolde-prod
+nothing_wiped
+finish
+
+start "script: draait in de namespace van een andere tenant, wist niets"
+reset_fake
+run_script POD_NAMESPACE=zeewolde-prod
+nothing_wiped
+finish
+
+start "script: Nextcloud stilgezet (0 replica's) wist niets"
+reset_fake
+printf 0 >"$FAKE/nc.replicas"
+run_script
+nothing_wiped
+check "blijft op 0" test "$(cat "$FAKE/nc.replicas")" = 0
+finish
+
+start "script: ontbrekende PVC wist niets"
+reset_fake
+printf '' >"$FAKE/pg.uid"
+run_script
+nothing_wiped
+finish
+
+start "script: SIGTERM vóór het wissen wist niets"
+reset_fake
+run_script FAKE_TERM_ON='get pvc nextcloud-nextcloud'
+check "exit 143" test "$RC" = 143
+check "'Er is niets gewist.'" grep -q 'Er is niets gewist.$' "$WORK/out"
+check "geen PVC verwijderd" not grep -q '^delete' "$FAKE/calls.log"
+finish
+
+start "script: SIGTERM na het wissen zet de replica's terug en zegt hoe verder"
+reset_fake
+run_script FAKE_TERM_ON='scale statefulset/nextcloud-postgresql --replicas=0'
+check "exit 143" test "$RC" = 143
+check "Nextcloud weer 1 replica" test "$(cat "$FAKE/nc.replicas")" = 1
+check "Postgres weer 1 replica" test "$(cat "$FAKE/pg.replicas")" = 1
+check "meldt afgebroken en de Job opnieuw" grep -q 'AFGEBROKEN na het wissen.*create job' "$WORK/out"
+finish
+
+start "script: Argo maakt de Nextcloud-PVC niet opnieuw, de Job faalt met de oorzaak"
+reset_fake
+run_script FAKE_ARGO_PVC=0
+check "exit 1" test "$RC" = 1
+check "noemt de sync" grep -q 'sync nc-zuiddrecht-prod' "$WORK/out"
+check "replica's staan aan" test "$(cat "$FAKE/nc.replicas")" = 1
+finish
+
+start "script: Nextcloud komt niet binnen de tijd op"
+reset_fake
+run_script FAKE_NC_STUCK=1
+check "exit 1" test "$RC" = 1
+check "meldt de tijd" grep -q 'Nextcloud is na 5s niet Ready' "$WORK/out"
+check "meldt afgebroken na het wissen" grep -q 'AFGEBROKEN na het wissen' "$WORK/out"
+finish
+
+echo ""
+echo "demo-rebuild-tests: ${PASSED} geslaagd, ${FAILED} gefaald"
+[ "$FAILED" -eq 0 ]

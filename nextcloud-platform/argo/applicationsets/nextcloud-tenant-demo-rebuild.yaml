@@ -1,0 +1,102 @@
+---
+# Nachtelijke herbouw van een demo-tenant, als APARTE Application naast
+# `nc-<tenant>`.
+#
+# Wat het doet: elke nacht de volumes van Nextcloud en Postgres van een
+# demo-tenant wissen. Argo (selfHeal) en de StatefulSet brengen de tenant
+# daarna terug als verse installatie: initdb, Nextcloud-installatie, de
+# app-hook uit values/common.yaml en de demo-data die OpenRegister bij een
+# nieuwe installatie laadt. Alles wat bezoekers maakten is weg; secrets (ESO),
+# certificaat en Ingress blijven staan. Zie docs/DEMO-REBUILD.md.
+#
+# Waarom een eigen ApplicationSet en geen source in `nextcloud-tenants`:
+# dezelfde afweging als bij `nextcloud-tenant-routes`. Een source erbij
+# verandert de spec van alle tenant-Applications. Deze ApplicationSet levert
+# voor de vloot niets op: de post-selector matcht alleen een tenant met
+# `components.demoRebuild.enabled: true`, en een ontbrekende key matcht `In`
+# niet.
+#
+# Bewust GEEN preserveResourcesOnDeletion (anders dan nextcloud-tenants en
+# nextcloud-tenant-routes): deze Application bezit niets met data, alleen een
+# CronJob die elke nacht wist. Valt hij weg (`enabled: false` of het blok weg),
+# dan haalt de resources-finalizer de CronJob, de rechten en het script mee weg.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: nextcloud-tenant-demo-rebuild
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=default"]
+
+  syncPolicy:
+    preserveResourcesOnDeletion: false
+
+  generators:
+    - git:
+        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+        revision: release
+        files:
+          - path: "nextcloud-platform/values/tenants/tenant-*.yaml"
+
+      # Opt-in, zelfde mechaniek als de gateway-selector in
+      # nextcloud-tenant-routes: de geflattende params met dotted keys.
+      selector:
+        matchExpressions:
+          - key: tenant.components.demoRebuild.enabled
+            operator: In
+            values:
+              - "true"
+
+  template:
+    metadata:
+      name: "nc-{{ .tenant.name }}-demo-rebuild"
+      namespace: argocd
+      labels:
+        app.kubernetes.io/part-of: nextcloud-platform
+        nextcloud.platform/tenant: "{{ .tenant.name }}"
+        nextcloud.platform/environment: "{{ .tenant.environment }}"
+      annotations:
+        argocd.argoproj.io/sync-wave: "{{ default \"1\" .tenant.wave }}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: nextcloud-platform
+
+      source:
+        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+        targetRevision: '{{ if eq (toString .tenant.wave) "0" }}HEAD{{ else if eq .tenant.environment "accept" }}release-accept{{ else }}release{{ end }}'
+        path: charts/tenant-demo-rebuild
+        helm:
+          releaseName: "nextcloud-demo-rebuild"
+          # Elke waarde uit het tenantbestand gaat door toJson: een JSON-string
+          # is een geldige YAML-scalar, dus een aanhalingsteken of regeleinde
+          # in een waarde kan geen eigen sleutel (bv. image:) toevoegen.
+          values: |
+            {{- $dr := .tenant.components.demoRebuild }}
+            tenant:
+              name: {{ .tenant.name | toJson }}
+            demoRebuild:
+              enabled: true
+              confirmWipe: {{ default "" $dr.confirmWipe | toJson }}
+              schedule: {{ default "30 1 * * *" $dr.schedule | toJson }}
+
+      # Altijd de namespace met de naam van de tenant, nooit tenant.namespace:
+      # een overgenomen of verkeerde namespace-override kan de Job zo niet bij
+      # een andere tenant neerzetten. De chart weigert bovendien te renderen
+      # als namespace en tenantnaam verschillen.
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{ .tenant.name }}"
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          # De namespace bestaat al; die is van de tenant-Application.
+          - CreateNamespace=false
+          - PrunePropagationPolicy=foreground

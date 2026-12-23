@@ -1,0 +1,15 @@
+{{- if .Values.demoRebuild.enabled }}
+{{- include "demo-rebuild.guard" . }}
+# Het script staat als los bestand in files/, zodat het buiten de chart te
+# lezen, te linten en te testen is (nextcloud-platform/tests/run-demo-rebuild-tests.sh).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo-rebuild-script
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-rebuild.labels" . | nindent 4 }}
+data:
+  demo-rebuild.sh: |
+    {{- .Files.Get "files/demo-rebuild.sh" | nindent 4 }}
+{{- end }}

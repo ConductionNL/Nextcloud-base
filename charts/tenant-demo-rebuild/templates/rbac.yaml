@@ -1,0 +1,72 @@
+{{- if .Values.demoRebuild.enabled }}
+{{- include "demo-rebuild.guard" . }}
+# Alles wat de herbouw mag, in deze namespace en op naam:
+#
+#   de Nextcloud-Deployment en de Postgres-StatefulSet lezen en schalen
+#   de twee PVC's (datamap en database) lezen en verwijderen
+#   de Postgres-pod lezen en verwijderen (een pod die op de oude PVC wachtte,
+#   krijgt zo een nieuwe; zie files/demo-rebuild.sh)
+#
+# Geen pods/exec, geen secrets, geen create: nieuwe volumes en pods maken Argo
+# en de StatefulSet-controller, niet deze Job. Het token kan geen data lezen,
+# wel de tenant wissen; daarom draait het alleen in de Job van deze chart en
+# heeft de ServiceAccount geen automount.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-rebuild
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-rebuild.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: demo-rebuild
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-rebuild.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    resourceNames:
+      - {{ .Values.targets.nextcloudDeployment | quote }}
+      - {{ .Values.targets.postgresStatefulSet | quote }}
+    verbs: ["get"]
+  # kubectl scale gebruikt patch; update staat erbij voor kubectl met
+  # --current-replicas en oudere versies.
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale"]
+    resourceNames:
+      - {{ .Values.targets.nextcloudDeployment | quote }}
+      - {{ .Values.targets.postgresStatefulSet | quote }}
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    resourceNames:
+      - {{ .Values.targets.nextcloudPvc | quote }}
+      - {{ .Values.targets.postgresPvc | quote }}
+    verbs: ["get", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames:
+      - {{ .Values.targets.postgresPod | quote }}
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: demo-rebuild
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-rebuild.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: demo-rebuild
+subjects:
+  - kind: ServiceAccount
+    name: demo-rebuild
+    namespace: {{ .Release.Namespace }}
+{{- end }}

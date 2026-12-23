@@ -1,0 +1,157 @@
+---
+last_reviewed: 2026-12-23
+owner: info@conduction.nl
+---
+
+# Nachtelijke herbouw van een demo-tenant
+
+Een demo-tenant komt elke nacht terug als verse installatie, met de demo-data
+erin. Alles wat bezoekers overdag maakten (accounts, verzoeken, dossiers,
+uploads) is dan weg. Er is geen momentopname en geen extern hulpmiddel: de
+tenant wordt opnieuw opgebouwd uit git, net als op de eerste dag.
+
+Aanzetten is één blok in het tenantbestand: `tenant.components.demoRebuild`.
+
+## Hoe het werkt
+
+De ApplicationSet `nextcloud-tenant-demo-rebuild` maakt voor elke tenant met
+`components.demoRebuild.enabled: true` een eigen Application,
+`nc-<tenant>-demo-rebuild`, met de chart `charts/tenant-demo-rebuild`. Die
+chart levert een CronJob, een ServiceAccount met een Role, een ConfigMap met
+het script en een NetworkPolicy. De tenant-Application `nc-<tenant>` verandert
+niet.
+
+Elke nacht doet de Job (`files/demo-rebuild.sh`):
+
+1. Controles: de bevestiging, de namespace, beide workloads op minstens 1
+   replica, beide PVC's aanwezig. Faalt er een, dan stopt hij met
+   "Er is niets gewist." en draait de tenant gewoon door.
+2. Zet `pvc/nextcloud-nextcloud` (datamap, config, apps) en
+   `pvc/data-nextcloud-postgresql-0` (database) op verwijderen en schaalt
+   Nextcloud en Postgres naar 0.
+3. Wacht tot de oude PVC's echt weg zijn.
+4. Zet de replica's terug als Argo dat nog niet deed.
+5. Argo (selfHeal op `nc-<tenant>`) maakt de Nextcloud-PVC opnieuw; de
+   StatefulSet maakt die van Postgres. Postgres draait initdb, Nextcloud
+   installeert, de Conduction-apps-hook uit `values/common.yaml` haalt de
+   gepinde apps op en OpenRegister laadt de demo-data, precies zoals bij een
+   nieuwe tenant.
+6. Wacht tot Postgres en Nextcloud weer Ready zijn. Lukt dat niet binnen de
+   tijd, dan faalt de Job, zodat je het ziet.
+
+Waarom eerst de PVC's en dan pas schalen: een sync van `nc-<tenant>` zet de
+replica's uit git terug, ook die van de Deployment (`ignoreDifferences` geldt
+alleen voor de vergelijking, niet voor wat een sync toepast). Een pod waarvan
+de PVC op verwijderen staat, wordt niet ingepland. Zo start er nooit een pod op
+een oud volume, wat Argo ook doet.
+
+Wat blijft staan: `nextcloud-secrets` (ESO of script), dus ook het
+adminwachtwoord; het certificaat; de Ingress; de Service. Wat de Job mag: de
+Deployment en de StatefulSet lezen en schalen, de twee PVC's en de
+Postgres-pod lezen en verwijderen, alles op naam. Geen `pods/exec`, geen
+secrets, niets aanmaken.
+
+## Aanzetten
+
+```yaml
+tenant:
+  name: zuiddrecht-prod
+  dbType: postgres
+  components:
+    demoRebuild:
+      enabled: true
+      confirmWipe: zuiddrecht-prod   # letterlijk tenant.name
+      schedule: "30 1 * * *"         # optioneel, Europe/Amsterdam
+
+# Elke nacht een eerste installatie: het opstartbudget moet die dragen.
+startupProbe:
+  failureThreshold: 360
+```
+
+`validate-values.sh` weigert het blok als:
+
+- `enabled` geen echte boolean is (`"true"`, `yes` en `~` niet; `True` telt als
+  aan en wordt dus ook gecontroleerd);
+- `confirmWipe` niet letterlijk de tenantnaam is;
+- `tenant.namespace` afwijkt van de tenantnaam;
+- `dbType` niet `postgres` is (een gedeelde database, `external`, wissen valt
+  erbuiten);
+- de bestanden in S3 staan (`tenant.canary`, `nextcloud.objectStore.s3` of een
+  objectstore-config) of er een aparte data-PVC is
+  (`persistence.nextcloudData.enabled`);
+- het schema geen vijf velden heeft, minuut of uur geen enkel getal is, of de
+  start buiten 18:00 tot en met 01:59 valt. De Job mag twee uur lopen en moet
+  klaar zijn voor het onderhoudsvenster van Nextcloud (03:00 tot 07:00 UTC,
+  `maintenance_window_start` in `values/common.yaml`);
+- het opstartbudget (`initialDelaySeconds + periodSeconds x failureThreshold`
+  van de startupProbe, uit tenantbestand, env en common) onder 3600 seconden
+  ligt. Gemeten op 22 december 2026: een eerste installatie met 16 apps duurt
+  ongeveer 45 minuten. Met de prod-waarden (30 s, 10 s) betekent dat
+  `failureThreshold: 360`; zuiddrecht-prod heeft nu 180 (ruim 30 minuten).
+
+Aanzetten of het blok wijzigen terwijl het aan staat, is voor
+`classify-change.sh` een platformwijziging: geen automatische promotie, wel
+het venster en canary. Uitzetten blijft tenant-additief, zodat stoppen snel
+kan.
+
+Voorwaarden:
+
+- De ApplicationSet zelf komt binnen via `nextcloud-platform-bootstrap` (geen
+  `automated`); die moet een mens syncen.
+- De generator leest tenantbestanden van `release`, en de chart volgt dezelfde
+  ref als de tenant (`release-accept` voor accept). Een prod-tenant krijgt de
+  herbouw pas na promotie naar `release`.
+- `nc-<tenant>` moet `selfHeal` aan hebben (de ApplicationSet
+  `nextcloud-tenants` zet dat voor elke tenant).
+
+## Wat het kost
+
+Elke nacht is de tenant ongeveer drie kwartier weg: zo lang duurt een eerste
+installatie met de apps van zuiddrecht-prod. Elke nacht haalt de hook alle
+gepinde apps opnieuw van GitHub; valt GitHub weg of zit een release niet meer
+op zijn plek, dan komt de tenant zonder die app op en faalt de Job op de
+wachttijd.
+
+## Met de hand starten
+
+Alleen platform-admin; tenant-operators mogen deze CronJob in Argo CD niet
+afvuren (`argo/projects/nextcloud-platform.yaml`).
+
+```bash
+NS=zuiddrecht-prod
+JOB="demo-rebuild-handmatig-$(date +%s)"
+kubectl create job -n "$NS" --from=cronjob/demo-rebuild "$JOB"
+kubectl logs -n "$NS" -f "job/$JOB"
+```
+
+## Als het faalt
+
+| Waar | Wat je ziet | Wat te doen |
+|---|---|---|
+| Controles (stap 1) | Job `Failed`, laatste regel "Er is niets gewist." | De oorzaak staat in de FOUT-regel. De tenant draait door. |
+| Na het wissen | "AFGEBROKEN na het wissen" | De replica's staan weer aan. Start de Job opnieuw (commando hierboven); hij maakt het af. |
+| Nextcloud-PVC komt niet terug | "sync nc-<tenant>" in de FOUT-regel | Argo heeft de PVC niet opnieuw gemaakt: sync `nc-<tenant>`. |
+| Nextcloud niet Ready | "Nextcloud is na ...s niet Ready" | `kubectl logs deployment/nextcloud -c nextcloud`: meestal een app-download of migratie. |
+
+Een run die halverwege stopte, laat nooit een pod op een oud volume starten.
+Komt Nextcloud op met een lege datamap terwijl de database nog de oude is (de
+Job stopte precies tussen de twee verwijderingen), dan faalt de installatie;
+de Job opnieuw starten lost dat op.
+
+## Uitzetten
+
+`enabled: false` of het blok weghalen. De Application valt weg en de
+resources-finalizer neemt CronJob, Role, ServiceAccount, ConfigMap en
+NetworkPolicy mee (`preserveResourcesOnDeletion: false`). Er blijft niets
+achter: de herbouw heeft geen eigen opslag.
+
+Een tenant verwijderen (`REMOVING-TENANT.md`) neemt `nc-<tenant>-demo-rebuild`
+vanzelf mee, omdat het tenantbestand verdwijnt.
+
+## Niet getest op een cluster
+
+De suite `nextcloud-platform/tests/run-demo-rebuild-tests.sh` draait het
+script tegen een nep-kubectl die de regels van een cluster nabootst. Op een
+echt cluster nog te bevestigen: de RBAC van `kubectl scale` en `kubectl
+delete` met deze image, dat de scheduler een pod met een PVC op verwijderen
+niet inplant, en de duur van de herinstallatie per tenant.

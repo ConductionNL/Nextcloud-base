@@ -1,0 +1,62 @@
+# Default values, overschreven via de inline values van de ApplicationSet
+# nextcloud-tenant-demo-rebuild. Rendert NIETS tenzij demoRebuild.enabled true is.
+#
+# Deze component WIST elke nacht de tenant: database en datamap. Hij hoort
+# alleen op een demo-tenant. Zie docs/DEMO-REBUILD.md.
+
+tenant:
+  name: ""                 # tenant.name, ook de namespace
+
+demoRebuild:
+  enabled: false
+
+  # Moet letterlijk tenant.name zijn. Een blok dat van een ander tenantbestand
+  # is overgenomen, rendert dan niet in plaats van een gemeente te wissen.
+  confirmWipe: ""
+
+  # Kubernetes CronJob-syntax in timeZone. Het onderhoudsvenster van Nextcloud
+  # (maintenance_window_start 3 in values/common.yaml) loopt van 03:00 tot 07:00
+  # UTC. 01:30 Europe/Amsterdam is 00:30 UTC in de winter en 23:30 UTC in de
+  # zomer; met de deadline van de Job (twee uur, hieronder) is de run in beide
+  # seizoenen klaar voor 03:00 UTC. validate-values.sh staat daarom alleen de
+  # uren 18 tot en met 23 en 0 tot en met 1 toe.
+  schedule: "30 1 * * *"
+  timeZone: Europe/Amsterdam
+
+# Wat de Job aanraakt. Vast door fullnameOverride "nextcloud" in de
+# ApplicationSet nextcloud-tenants en de Postgres-subchart; de Role noemt
+# precies deze namen.
+targets:
+  nextcloudDeployment: nextcloud
+  nextcloudPvc: nextcloud-nextcloud
+  postgresStatefulSet: nextcloud-postgresql
+  postgresPvc: data-nextcloud-postgresql-0
+  postgresPod: nextcloud-postgresql-0
+
+image:
+  # kubectl in een klein image. Op digest gepind (manifest list van
+  # alpine/k8s:1.29.2, gecontroleerd op 2026-12-23 tegen registry-1.docker.io):
+  # een opnieuw gepushte tag verandert hier niets. De tag staat erbij voor de
+  # leesbaarheid.
+  repository: alpine/k8s
+  tag: "1.29.2"
+  digest: sha256:a51aa37f0a34ff827c7f2f9cb7f6fbb8f0e290fa625341be14c2fcc4b1880f60
+  pullPolicy: IfNotPresent
+
+job:
+  # Budget van het script: oude volumes weg (gone 600 s), Postgres klaar
+  # (900 s), Nextcloud klaar (4500 s, de eerste installatie met de app-hook en
+  # de demo-data; gemeten 22 december: ongeveer 45 minuten voor 16 apps). Samen
+  # 6000 s, binnen de deadline van 7200 s.
+  activeDeadlineSeconds: 7200
+  goneTimeoutSeconds: 600
+  postgresReadyTimeoutSeconds: 900
+  nextcloudReadyTimeoutSeconds: 4500
+  # Tijd voor de opruiming na SIGTERM (replica's terugzetten).
+  terminationGracePeriodSeconds: 60
+
+# Geen requests, alleen limits (Resource Policy in CLAUDE.md).
+resources:
+  limits:
+    cpu: 100m
+    memory: 128Mi

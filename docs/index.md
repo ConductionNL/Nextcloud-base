@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-10-13
+last_reviewed: 2026-12-23
 owner: info@conduction.nl
 ---
 
@@ -48,6 +48,9 @@ hoofdstuk dat je nodig hebt.
 - `GATEWAY-API.md` - een tenant naast zijn Ingress op de gedeelde Gateway zetten
   (migratie weg van ingress-nginx), en waarom dat nog niet vloot-breed kan
 - `TENANT-OPERATIONS.md` - tenant reset, volledig verwijderen, opnieuw opzetten
+- `DEMO-REBUILD.md` - een demo-tenant elke nacht opnieuw opbouwen uit git
+  (`tenant.components.demoRebuild`): aanzetten, kosten, met de hand starten,
+  falen, uitzetten
 - `STORAGE-OPERATIONS.md` - PVC resizen, S3-databeheer
 - `DEBUGGING.md` - database-shell/backup, logs, occ-status, one-liners
 - `EMERGENCY.md` - noodprocedures (crashloops, sync-falen, storage vol,
@@ -93,6 +96,15 @@ install-hook uit `values/common.yaml` lokaal, met stubs voor `occ`, `curl` en
 generieke pins, checksum, mapnaam, links in de tarball, info.xml-id, falen dat
 de vorige versie laat staan of terugzet, en een afgebroken wissel.
 `scripts/verify.sh` draait ook deze suite mee.
+
+`nextcloud-platform/tests/run-demo-rebuild-tests.sh` rendert
+`charts/tenant-demo-rebuild` en het values-blok van de ApplicationSet
+`nextcloud-tenant-demo-rebuild`, toetst `classify-change.sh` voor het blok, en
+draait het herbouwscript tegen een nep-kubectl die PVC's pas laat verdwijnen
+als hun pod weg is. De cases dekken een normale run, Argo dat replica's direct
+terugzet, een Postgres-pod zonder PVC, elke controle die stopt voor het wissen,
+SIGTERM voor en na het wissen, en de wachttijden. `scripts/verify.sh` draait
+ook deze suite mee.
 
 ## Conventies (gelden overal)
 
