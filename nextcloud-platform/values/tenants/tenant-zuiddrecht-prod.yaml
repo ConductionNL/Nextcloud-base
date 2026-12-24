@@ -49,7 +49,7 @@ tenant:
     # buildiq, hermiq, versioniq. portaliq beta.29, omdat beta.30 geen tarball
     # heeft. Elke tarball gecontroleerd op de download-URL van de hook.
     versions:
-      openregister: "2.2.0-dev.20261224001123"
+      openregister: "2.2.0-dev.20261224160338"
       # opencatalogi 2.1.66-beta kan niet aan naast openregister 2.2.0-beta.5
       # (Unknown named parameter $register in SettingsService::backfillCatalogScope:
       # OR geeft saveObject nu een options-object). Deze dev-build werkt ermee,
