@@ -68,7 +68,7 @@ tenant:
       buildiq: "0.7.31-unstable.20261210093251"
       keepiq: "0.4.0-beta.2"
       hermiq: "0.2.44-unstable.20261209080823"
-      versioniq: "1.6.22-unstable.20261211081743"
+      versioniq: "1.7.0-dev.20261224094726"
 
 # Uitzondering op het dunne tenantbestand: overwrite.cli.url. Links die cron en
 # achtergrondtaken bouwen (mails, notificaties) moeten naar de werkplek wijzen.
