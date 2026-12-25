@@ -80,6 +80,10 @@ nextcloud:
       $CONFIG = array (
         'overwrite.cli.url' => 'https://cloud.zuiddrecht.nl',
         'defaultapp' => 'launchpad',
+        // Tijdelijk: de tenant bleef na de uitrol van 24 december in
+        // maintenance mode staan en niemand kan occ in de pod draaien. Dit
+        // bestand wint van config.php. Gaat eruit na de nachtelijke herbouw.
+        'maintenance' => false,
         // De demo vult zich via de voorbeeldset van de setupwizard: een
         // achtergrondtaak van OpenRegister installeert hem eenmalig en ververst
         // hem dagelijks. Het wachtwoord is het openbare demowachtwoord dat op
