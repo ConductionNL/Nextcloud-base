@@ -256,6 +256,34 @@ Validate before pushing:
   nextcloud-platform/values/tenants/tenant-<name>.yaml
 ```
 
+#### Nextcloud Office (Euro-Office)
+
+A tenant gets browser editing of office documents with
+`tenant.components.documentServer`. It needs the app and a Nextcloud image of
+33 or newer, because `eurooffice` 11.x supports Nextcloud 33 to 36 and the
+fleet default is 32:
+
+```yaml
+tenant:
+  apps:
+    enabled:
+      - eurooffice
+  components:
+    documentServer:
+      enabled: true
+      mode: dedicated    # client tenant: own server. Demo tenant: shared
+image:
+  tag: "35.0.3-fpm"
+```
+
+With `dedicated` the server answers on `office.<tenant host>` with its own
+certificate; set `host` to change that. With `shared` the tenant uses the one
+demo server on `office.demo.commonground.nu` and shares its JWT key with every
+other demo tenant: never for a client. Optional keys, defaults, what both ApplicationSets do
+with the key and how to switch it off again: `docs/DOCUMENT-SERVER.md`. Plan
+about 4 GB of memory per tenant. On a tenant that is already installed, add
+the internal trusted domain by hand (same document, "Een bestaande tenant").
+
 ### 2. NetworkPolicies — no action needed
 
 > **Nothing to do here.** This step used to require hand-editing an allowlist.

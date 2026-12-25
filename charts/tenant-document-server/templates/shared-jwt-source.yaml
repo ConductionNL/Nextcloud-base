@@ -1,0 +1,39 @@
+{{- if and .Values.documentServer.enabled .Values.documentServer.jwt.generateSharedSource }}
+{{- include "document-server.guard" . }}
+{{- $jwt := .Values.documentServer.jwt }}
+# De gedeelde bronsleutel van de demo-server. Staat in de namespace waar de
+# ClusterSecretStore `{{ $jwt.sharedStore }}` leest, zodat de server zelf en
+# elke demo-tenant hem met een ExternalSecret kunnen kopiëren. Eén keer
+# gegenereerd, nooit geroteerd, en Retain: wie hem weghaalt, breekt elke
+# demo-tenant tegelijk.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $jwt.sharedSecretName }}
+  namespace: {{ $jwt.sharedSourceNamespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  refreshInterval: "0"
+  target:
+    name: {{ $jwt.sharedSecretName }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      engineVersion: v2
+      data:
+        jwt-secret: "{{`{{ .jwt }}`}}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: ClusterGenerator
+          name: {{ $jwt.generatorName }}
+      rewrite:
+        - regexp:
+            source: "password"
+            target: "jwt"
+{{- end }}
