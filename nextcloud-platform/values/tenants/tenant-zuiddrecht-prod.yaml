@@ -94,6 +94,9 @@ nextcloud:
             'password' => 'Zuiddrecht-demo-2026!',
             'hardening' => true,
             'adopt' => array ('pieter', 'marieke', 'sanne'),
+            // OpenRegister installeert de set opnieuw zodra deze regel
+            // verandert; ophogen dwingt een nieuwe run af.
+            'run' => 2,
           ),
         ),
       );
