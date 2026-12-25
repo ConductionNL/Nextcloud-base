@@ -1,0 +1,37 @@
+{{- if and .Values.documentServer.enabled .Values.documentServer.server }}
+{{- include "document-server.guard" . }}
+{{- $host := .Values.documentServer.host }}
+# Ingang voor de browser (DocumentServerUrl). Eigen host met een eigen
+# Let's Encrypt-certificaat via HTTP-01, net als de Nextcloud-Ingress.
+# De editor gebruikt websockets; ingress-nginx geeft die door, de lange
+# timeouts houden een open document in leven.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: documentserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Values.documentServer.ingress.clusterIssuer | quote }}
+    nginx.ingress.kubernetes.io/proxy-body-size: "100m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: {{ .Values.documentServer.ingress.className }}
+  tls:
+    - secretName: {{ printf "documentserver-%s-tls" .Values.tenant.name | trunc 253 }}
+      hosts:
+        - {{ $host | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: documentserver
+                port:
+                  name: http
+{{- end }}

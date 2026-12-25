@@ -617,6 +617,156 @@ validate_frontend_branding() {
     return 0
 }
 
+# Optionele componenten per tenant (tenant.components.*). Elke sleutel hier
+# heeft een eigen ApplicationSet die hem leest; een sleutel die niemand leest
+# wordt stil genegeerd, dus die weigeren we.
+COMPONENT_KEYS=("documentServer")
+DOCUMENT_SERVER_KEYS=("enabled" "mode" "host" "imageTag" "resources" "storage")
+DOCUMENT_SERVER_MODES=("dedicated" "shared")
+DOCUMENT_SERVER_RESOURCE_KEYS=("requests" "limits")
+DOCUMENT_SERVER_STORAGE_KEYS=("storageClass" "data" "cache" "db" "logsSizeLimit")
+
+# Sleutels onder een pad toetsen aan een allowlist.
+check_allowed_keys() {
+    local file="$1" path="$2" label="$3"
+    shift 3
+    local allowed=("$@") key a found has_error=0
+    while IFS= read -r key; do
+        [ -z "$key" ] && continue
+        found=0
+        for a in "${allowed[@]}"; do
+            if [ "$key" = "$a" ]; then
+                found=1
+                break
+            fi
+        done
+        if [ $found -eq 0 ]; then
+            log_error "$file: Onbekende sleutel '$key' onder $label. Niets leest hem, dus hij wordt stil genegeerd. Toegestaan: ${allowed[*]}"
+            has_error=1
+        fi
+    done < <(yq eval "$path // {} | keys | .[]" "$file" 2>/dev/null)
+    return $has_error
+}
+
+# Validate tenant.components.documentServer (Nextcloud Office, Euro-Office)
+#
+# Twee kanten lezen deze sleutel: de ApplicationSet
+# nextcloud-tenant-document-server (de server zelf) en nextcloud-tenants
+# (eurooffice.config.php, de JWT-mount en een trusted domain). Zie
+# docs/DOCUMENT-SERVER.md.
+validate_document_server() {
+    local file="$1"
+    local base='.tenant.components.documentServer'
+    local has_error=0
+
+    if [ "$(yq eval '.tenant.components | type' "$file" 2>/dev/null)" = "!!null" ]; then
+        if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then
+            log_warning "$file: eurooffice staat in tenant.apps.enabled zonder tenant.components.documentServer. De app krijgt dan geen document server en geen instellingen."
+        fi
+        return 0
+    fi
+    check_allowed_keys "$file" '.tenant.components' 'tenant.components' "${COMPONENT_KEYS[@]}" || has_error=1
+
+    if [ "$(yq eval "$base | type" "$file" 2>/dev/null)" = "!!null" ]; then
+        return $has_error
+    fi
+    check_allowed_keys "$file" "$base" 'tenant.components.documentServer' "${DOCUMENT_SERVER_KEYS[@]}" || has_error=1
+
+    # De selector van de ApplicationSet matcht de string "true"; `yes` of
+    # `"true"` gedraagt zich anders dan het leest.
+    local enabled_type enabled
+    enabled_type=$(yq eval "$base.enabled | type" "$file" 2>/dev/null)
+    enabled=$(yq eval "$base.enabled" "$file" 2>/dev/null)
+    if [ "$enabled_type" != "!!bool" ]; then
+        log_error "$file: tenant.components.documentServer.enabled moet true of false zijn (een YAML-boolean, zonder aanhalingstekens), niet '$enabled'."
+        return 1
+    fi
+    [ "$enabled" = "false" ] && return $has_error
+
+    local mode m found=0
+    mode=$(yq eval "$base.mode // \"\"" "$file" 2>/dev/null)
+    for m in "${DOCUMENT_SERVER_MODES[@]}"; do
+        [ "$mode" = "$m" ] && found=1
+    done
+    if [ $found -eq 0 ]; then
+        log_error "$file: tenant.components.documentServer.mode is '$mode'. Kies expliciet: ${DOCUMENT_SERVER_MODES[*]}."
+        has_error=1
+    fi
+
+    # shared = de gedeelde demo-server (argo/apps/platform-demo-office.yaml).
+    # Die heeft één host, één image en één set resources voor alle
+    # demo-tenants; per tenant valt er niets aan te zetten.
+    if [ "$mode" = "shared" ]; then
+        local k
+        for k in host imageTag resources storage; do
+            if [ "$(yq eval "$base.$k | type" "$file" 2>/dev/null)" != "!!null" ]; then
+                log_error "$file: tenant.components.documentServer.$k geldt alleen voor mode: dedicated. De gedeelde demo-server wordt in argo/apps/platform-demo-office.yaml ingesteld."
+                has_error=1
+            fi
+        done
+    fi
+
+    if ! yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then
+        log_error "$file: tenant.components.documentServer staat aan, maar eurooffice staat niet in tenant.apps.enabled. Zonder de app gebruikt Nextcloud de server niet."
+        has_error=1
+    fi
+
+    # eurooffice 11.x vraagt Nextcloud 33 t/m 36. De vloot-default
+    # (values/common.yaml) is 32, dus de tenant moet zijn image zelf zetten.
+    local tag major
+    tag=$(yq eval '.image.tag // ""' "$file" 2>/dev/null)
+    major="${tag%%.*}"
+    if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt 33 ] || [ "$major" -gt 36 ]; then
+        log_error "$file: tenant.components.documentServer vraagt Nextcloud 33 t/m 36 (eurooffice 11.x), maar image.tag is '${tag:-niet gezet, dus de vloot-default}'. Zet bv. image.tag: \"35.0.3-fpm\"."
+        has_error=1
+    fi
+
+    local host
+    host=$(yq eval "$base.host // \"\"" "$file" 2>/dev/null)
+    if [ -n "$host" ] && ! [[ "$host" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$ ]]; then
+        log_error "$file: tenant.components.documentServer.host '$host' is geen geldige hostnaam (kleine letters, bv. office.gemeente.nl)."
+        has_error=1
+    fi
+
+    local image_tag
+    image_tag=$(yq eval "$base.imageTag // \"\"" "$file" 2>/dev/null)
+    if [ -n "$image_tag" ] && ! [[ "$image_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        log_error "$file: tenant.components.documentServer.imageTag '$image_tag' is geen vaste versie. Euro-Office-tags dragen een v, bv. v9.3.8."
+        has_error=1
+    fi
+
+    local sub type
+    for sub in resources storage; do
+        type=$(yq eval "$base.$sub | type" "$file" 2>/dev/null)
+        [ "$type" = "!!null" ] && continue
+        if [ "$type" != "!!map" ]; then
+            log_error "$file: tenant.components.documentServer.$sub moet een map zijn."
+            has_error=1
+            continue
+        fi
+        if [ "$sub" = "resources" ]; then
+            check_allowed_keys "$file" "$base.resources" 'tenant.components.documentServer.resources' "${DOCUMENT_SERVER_RESOURCE_KEYS[@]}" || has_error=1
+        else
+            check_allowed_keys "$file" "$base.storage" 'tenant.components.documentServer.storage' "${DOCUMENT_SERVER_STORAGE_KEYS[@]}" || has_error=1
+        fi
+    done
+
+    # Onder de 4 GB loopt de converter vast (Euro-Office-documentatie).
+    local mem
+    mem=$(yq eval "$base.resources.limits.memory // \"\"" "$file" 2>/dev/null)
+    if [ -n "$mem" ]; then
+        if ! [[ "$mem" =~ ^[0-9]+(Mi|Gi)$ ]]; then
+            log_error "$file: tenant.components.documentServer.resources.limits.memory '$mem' moet in Mi of Gi (bv. 4Gi)."
+            has_error=1
+        elif { [[ "$mem" == *Gi ]] && [ "${mem%Gi}" -lt 4 ]; } || { [[ "$mem" == *Mi ]] && [ "${mem%Mi}" -lt 4096 ]; }; then
+            log_error "$file: tenant.components.documentServer.resources.limits.memory '$mem' is minder dan 4Gi; daaronder loopt de document server vast."
+            has_error=1
+        fi
+    fi
+
+    return $has_error
+}
+
 # Check for potential secrets in file content
 check_for_secrets() {
     local file="$1"
@@ -679,6 +829,7 @@ validate_tenant_file() {
     validate_frontend_image "$file" || ((file_errors++))
     validate_frontend_keys "$file" || ((file_errors++))
     validate_frontend_branding "$file" || ((file_errors++))
+    validate_document_server "$file" || ((file_errors++))
     check_for_secrets "$file" || true  # Warnings only
     
     if [ $file_errors -eq 0 ]; then

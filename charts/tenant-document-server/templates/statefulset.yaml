@@ -1,0 +1,175 @@
+{{- if and .Values.documentServer.enabled .Values.documentServer.server }}
+{{- include "document-server.guard" . }}
+{{- $ds := .Values.documentServer }}
+# Eén replica. Het all-in-one image houdt zijn eigen PostgreSQL, RabbitMQ en
+# Redis in de container; twee pods op dezelfde volumes kan niet. Een
+# StatefulSet garandeert dat er nooit twee tegelijk draaien, ook niet tijdens
+# een update.
+#
+# Het image draait als root (supervisord start de diensten en wisselt zelf van
+# gebruiker). Er staat daarom geen runAsNonRoot; wel geen privileged, geen
+# hostNetwork en geen extra capabilities.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: documentserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+spec:
+  serviceName: documentserver
+  replicas: 1
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "document-server.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "document-server.labels" . | nindent 8 }}
+        app.kubernetes.io/instance: documentserver
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ $ds.terminationGracePeriodSeconds }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Een PVC is bij de eerste start leeg. Docker kopieert de inhoud van
+        # het image naar een leeg named volume, Kubernetes niet. Zonder die
+        # inhoud ontbreekt de database die in het image is aangemaakt en stopt
+        # de container meteen. Deze stap kopieert de inhoud van het image één
+        # keer naar een leeg volume (lost+found telt niet mee) en doet daarna
+        # niets meer.
+        - name: seed-volumes
+          image: "{{ $ds.image.repository }}:{{ $ds.image.tag }}"
+          imagePullPolicy: {{ $ds.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              seed() {
+                src="$1"; dst="$2"
+                if [ -z "$(ls -A "$dst" | grep -v '^lost+found$' || true)" ]; then
+                  echo "seeding $dst from $src"
+                  cp -a "$src/." "$dst/"
+                else
+                  echo "$dst already has data, left alone"
+                fi
+              }
+              seed /var/www/euro-office/Data /seed/data
+              seed /var/lib/euro-office/documentserver /seed/cache
+              seed /var/lib/postgresql /seed/db
+          securityContext:
+            allowPrivilegeEscalation: false
+          resources:
+            limits:
+              cpu: 500m
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: data
+              mountPath: /seed/data
+            - name: cache
+              mountPath: /seed/cache
+            - name: db
+              mountPath: /seed/db
+      containers:
+        - name: documentserver
+          image: "{{ $ds.image.repository }}:{{ $ds.image.tag }}"
+          imagePullPolicy: {{ $ds.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          env:
+            - name: JWT_ENABLED
+              value: "true"
+            - name: JWT_HEADER
+              value: Authorization
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $ds.jwt.secretName }}
+                  key: jwt-secret
+            - name: EXAMPLE_ENABLED
+              value: "false"
+            - name: WOPI_ENABLED
+              value: "false"
+            - name: ALLOW_PRIVATE_IP_ADDRESS
+              value: {{ ternary "true" "false" $ds.allowPrivateIpAddress | quote }}
+          # 502 tot alle diensten in de container draaien: 2 tot 4 minuten bij
+          # de eerste start, langer na een harde stop (crash recovery van de
+          # gebundelde PostgreSQL). Tien minuten budget voor liveness ingrijpt.
+          startupProbe:
+            httpGet:
+              path: /healthcheck
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /healthcheck
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthcheck
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          lifecycle:
+            # Eerst open documenten terug laten schrijven naar Nextcloud, dan
+            # de gebundelde PostgreSQL netjes stoppen (die valt buiten
+            # supervisord en wordt anders hard gestopt).
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - documentserver-prepare4shutdown.sh; service postgresql stop || true
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: true
+          resources:
+            {{- toYaml $ds.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/www/euro-office/Data
+            - name: cache
+              mountPath: /var/lib/euro-office/documentserver
+            - name: db
+              mountPath: /var/lib/postgresql
+            - name: logs
+              mountPath: /var/log/euro-office/documentserver
+      volumes:
+        - name: logs
+          emptyDir:
+            sizeLimit: {{ $ds.storage.logsSizeLimit }}
+  # Argo prunet PVC's van een StatefulSet niet; ze blijven staan als de
+  # component uit gaat. Zie docs/DOCUMENT-SERVER.md, "Uitzetten".
+  volumeClaimTemplates:
+    {{- range $vol := list "data" "cache" "db" }}
+    - metadata:
+        name: {{ $vol }}
+        labels:
+          {{- include "document-server.labels" $ | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $ds.storage.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ index $ds.storage $vol }}
+    {{- end }}
+{{- end }}
