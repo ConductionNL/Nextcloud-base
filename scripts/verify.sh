@@ -144,4 +144,11 @@ echo "validator-tests OK"
 nextcloud-platform/tests/run-hook-tests.sh >/dev/null
 echo "hook-tests OK"
 
+# Tests voor de nachtelijke herbouw (charts/tenant-demo-rebuild). Die component
+# wist elke nacht een tenant; hij draait op een cluster dat hier niet is. De
+# suite rendert de chart en het values-blok van de ApplicationSet en draait het
+# script tegen een nep-kubectl, inclusief afbreken voor en na het wissen.
+nextcloud-platform/tests/run-demo-rebuild-tests.sh >/dev/null
+echo "demo-rebuild-tests OK"
+
 echo "verify: OK"

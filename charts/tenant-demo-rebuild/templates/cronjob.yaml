@@ -1,0 +1,100 @@
+{{- if .Values.demoRebuild.enabled }}
+{{- include "demo-rebuild.guard" . }}
+# De nachtelijke herbouw. Uitzetten is enabled: false in het tenantbestand: dan
+# valt de Application weg en neemt de resources-finalizer deze CronJob mee.
+#
+# backoffLimit 0: geen automatische herhaling. Een tweede poging direct na een
+# fout raakt meestal dezelfde fout; de volgende nacht probeert hij het opnieuw,
+# of een mens start de Job (docs/DEMO-REBUILD.md).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: demo-rebuild
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-rebuild.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.demoRebuild.schedule | quote }}
+  timeZone: {{ .Values.demoRebuild.timeZone | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ .Values.job.startingDeadlineSeconds }}
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "demo-rebuild.labels" . | nindent 8 }}
+    spec:
+      backoffLimit: 0
+      # Uiterlijk 04:00 klaar; zie job in values.yaml.
+      activeDeadlineSeconds: {{ include "demo-rebuild.deadlineSeconds" . }}
+      template:
+        metadata:
+          labels:
+            {{- include "demo-rebuild.labels" . | nindent 12 }}
+        spec:
+          serviceAccountName: demo-rebuild
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          terminationGracePeriodSeconds: {{ .Values.job.terminationGracePeriodSeconds }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: demo-rebuild
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}@{{ required "image.digest is verplicht: dit image mag de tenant wissen" .Values.image.digest }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["bash", "/scripts/demo-rebuild.sh"]
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: TENANT_NAME
+                  value: {{ .Values.tenant.name | quote }}
+                - name: CONFIRM_WIPE
+                  value: {{ .Values.demoRebuild.confirmWipe | quote }}
+                - name: DEMO_ALLOWLISTED
+                  value: {{ .Values.demoAllowlist.tenant | quote }}
+                - name: NC_DEPLOYMENT
+                  value: {{ .Values.targets.nextcloudDeployment | quote }}
+                - name: NC_PVC
+                  value: {{ .Values.targets.nextcloudPvc | quote }}
+                - name: PG_STATEFULSET
+                  value: {{ .Values.targets.postgresStatefulSet | quote }}
+                - name: PG_PVC
+                  value: {{ .Values.targets.postgresPvc | quote }}
+                - name: PG_POD
+                  value: {{ .Values.targets.postgresPod | quote }}
+                - name: GONE_TIMEOUT
+                  value: {{ .Values.job.goneTimeoutSeconds | quote }}
+                - name: PG_READY_TIMEOUT
+                  value: {{ .Values.job.postgresReadyTimeoutSeconds | quote }}
+                - name: NC_READY_TIMEOUT
+                  value: {{ include "demo-rebuild.nextcloudReadySeconds" . | quote }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: script
+              configMap:
+                name: demo-rebuild-script
+                defaultMode: 0555
+            - name: tmp
+              emptyDir: {}
+{{- end }}

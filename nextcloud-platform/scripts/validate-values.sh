@@ -617,6 +617,188 @@ validate_frontend_branding() {
     return 0
 }
 
+# Optionele componenten per tenant (tenant.components.*). Elke sleutel hier
+# heeft een eigen ApplicationSet die hem leest; een sleutel die niemand leest
+# wordt stil genegeerd, dus die weigeren we.
+COMPONENT_KEYS=("demoRebuild")
+DEMO_REBUILD_KEYS=("enabled" "confirmWipe" "schedule")
+# Minimaal opstartbudget van de Nextcloud-pod (startupProbe) voor een tenant
+# die elke nacht als verse installatie opkomt. Gemeten 22 december 2026: een
+# eerste installatie met 16 apps duurt ongeveer 45 minuten op zuiddrecht-prod.
+DEMO_REBUILD_MIN_STARTUP_SECONDS=3600
+# Laatste startminuut na 02:00; gelijk aan job.maxStartMinute in
+# charts/tenant-demo-rebuild/values.yaml.
+DEMO_REBUILD_MAX_START_MINUTE=42
+# De lijst van demo-tenants van het platform. Een tenant die daar niet op
+# staat, mag de herbouw niet aanzetten (de ApplicationSet maakt dan ook niets).
+DEMO_REBUILD_ALLOWLIST="${REPO_ROOT}/values/demo-rebuild-tenants.yaml"
+
+# Sleutels onder een pad toetsen aan een allowlist.
+check_allowed_keys() {
+    local file="$1" path="$2" label="$3"
+    shift 3
+    local allowed=("$@") key a found has_error=0
+    while IFS= read -r key; do
+        [ -z "$key" ] && continue
+        found=0
+        for a in "${allowed[@]}"; do
+            if [ "$key" = "$a" ]; then
+                found=1
+                break
+            fi
+        done
+        if [ $found -eq 0 ]; then
+            log_error "$file: Onbekende sleutel '$key' onder $label. Niets leest hem, dus hij wordt stil genegeerd. Toegestaan: ${allowed[*]}"
+            has_error=1
+        fi
+    done < <(yq eval "$path // {} | keys | .[]" "$file" 2>/dev/null)
+    return $has_error
+}
+
+# Effectieve waarde van een probe-veld: tenantbestand, dan env, dan common.
+effective_value() {
+    local file="$1" path="$2" env v f
+    env=$(yq eval '.tenant.environment // ""' "$file" 2>/dev/null)
+    for f in "$file" "${REPO_ROOT}/values/env/${env}.yaml" "${REPO_ROOT}/values/common.yaml"; do
+        [ -f "$f" ] || continue
+        v=$(yq eval "$path // \"\"" "$f" 2>/dev/null)
+        if [ -n "$v" ]; then
+            printf '%s\n' "$v"
+            return 0
+        fi
+    done
+    printf '\n'
+}
+
+# Validate tenant.components.demoRebuild (charts/tenant-demo-rebuild)
+#
+# Deze component WIST elke nacht de database en de datamap van de tenant en
+# laat hem als verse installatie terugkomen. Een fout hier kost geen render
+# maar een gemeente. Daarom: `enabled` moet een echte boolean zijn (de
+# ApplicationSet-selector matcht de string "true"), en `confirmWipe` moet
+# letterlijk de tenantnaam herhalen, zodat een blok dat van een ander
+# tenantbestand is overgenomen niet stil meegaat. Zie docs/DEMO-REBUILD.md.
+validate_demo_rebuild() {
+    local file="$1"
+    local base='.tenant.components.demoRebuild'
+    local has_error=0
+
+    # Een scalar of lijst laat `keys` falen, en dan zag check_allowed_keys
+    # niets: stil geaccepteerd terwijl niets het leest.
+    local comp_type dr_type
+    comp_type=$(yq eval '.tenant.components | type' "$file" 2>/dev/null)
+    if [ "$comp_type" = "!!null" ]; then
+        return 0
+    fi
+    if [ "$comp_type" != "!!map" ]; then
+        log_error "$file: tenant.components moet een map zijn (bv. 'demoRebuild: {...}'), niet $comp_type."
+        return 1
+    fi
+    check_allowed_keys "$file" '.tenant.components' 'tenant.components' "${COMPONENT_KEYS[@]}" || has_error=1
+
+    dr_type=$(yq eval "$base | type" "$file" 2>/dev/null)
+    if [ "$dr_type" = "!!null" ]; then
+        return $has_error
+    fi
+    if [ "$dr_type" != "!!map" ]; then
+        log_error "$file: tenant.components.demoRebuild moet een map zijn met minstens 'enabled', niet $dr_type."
+        return 1
+    fi
+    check_allowed_keys "$file" "$base" 'tenant.components.demoRebuild' "${DEMO_REBUILD_KEYS[@]}" || has_error=1
+
+    # yq typeert `True` en `TRUE` als !!bool maar drukt de brontekst af; Argo
+    # leest ze als true en de selector matcht. Daarom kleine letters vóór de
+    # vergelijking. `yes`, `"true"` en `~` zijn geen boolean en worden geweigerd.
+    local enabled_type enabled
+    enabled_type=$(yq eval "$base.enabled | type" "$file" 2>/dev/null)
+    enabled=$(yq eval "$base.enabled" "$file" 2>/dev/null)
+    if [ "$enabled_type" != "!!bool" ]; then
+        log_error "$file: tenant.components.demoRebuild.enabled moet true of false zijn (een YAML-boolean, zonder aanhalingstekens), niet '$enabled'."
+        has_error=1
+    fi
+
+    # Demo-omgevingen worden herbouwd tussen 02:00 en 04:00 Europe/Amsterdam
+    # (besluit Ruben, 23 december 2026). Het schema heeft vijf velden, uur 2 en
+    # een minuut die één getal is. De deadline van de Job volgt uit die minuut
+    # (charts/tenant-demo-rebuild/values.yaml, job): 7140 - 60 x minuut, zodat
+    # de run om 04:00 klaar is. Nextcloud houdt dan minstens een uur voor de
+    # eerste installatie tot en met minuut DEMO_REBUILD_MAX_START_MINUTE.
+    local schedule_type schedule
+    schedule_type=$(yq eval "$base.schedule | type" "$file" 2>/dev/null)
+    schedule=$(yq eval "$base.schedule // \"\"" "$file" 2>/dev/null)
+    if [ "$schedule_type" != "!!null" ] && [ "$schedule_type" != "!!str" ]; then
+        log_error "$file: tenant.components.demoRebuild.schedule moet tekst zijn, bv. \"0 2 * * *\"."
+        has_error=1
+    elif [ -n "$schedule" ]; then
+        if ! [[ "$schedule" =~ ^([0-9]{1,2})\ 2(\ [0-9*/,-]+){3}$ ]] \
+            || [ $((10#${BASH_REMATCH[1]})) -gt $DEMO_REBUILD_MAX_START_MINUTE ]; then
+            log_error "$file: tenant.components.demoRebuild.schedule '$schedule' valt buiten het herbouwvenster. Demo-omgevingen worden herbouwd tussen 02:00 en 04:00 (Europe/Amsterdam): vijf velden, uur 2, start tussen 02:00 en 02:${DEMO_REBUILD_MAX_START_MINUTE} (bv. \"0 2 * * *\"), zodat de herinstallatie (minstens een uur) om 04:00 klaar is."
+            has_error=1
+        fi
+    fi
+
+    if [ "$enabled_type" = "!!bool" ] && [ "${enabled,,}" = "true" ]; then
+        local name confirm db canary ns
+        name=$(yq eval '.tenant.name' "$file" 2>/dev/null)
+        confirm=$(yq eval "$base.confirmWipe // \"\"" "$file" 2>/dev/null)
+        if [ "$confirm" != "$name" ]; then
+            log_error "$file: tenant.components.demoRebuild.confirmWipe moet letterlijk de tenantnaam '$name' zijn (nu: '$confirm'). Deze component wist elke nacht de database en de datamap."
+            has_error=1
+        fi
+
+        if [ ! -f "$DEMO_REBUILD_ALLOWLIST" ] \
+            || ! yq eval '.[].demoTenant' "$DEMO_REBUILD_ALLOWLIST" 2>/dev/null | grep -qxF -- "$name"; then
+            log_error "$file: tenant.components.demoRebuild staat aan, maar '$name' staat niet op de lijst van demo-tenants (nextcloud-platform/values/demo-rebuild-tenants.yaml). Die lijst is van het platform: alleen een platform-PR zet een tenant erop, en alleen een publieke demo zonder echte gegevens."
+            has_error=1
+        fi
+
+        ns=$(yq eval '.tenant.namespace // ""' "$file" 2>/dev/null)
+        if [ -n "$ns" ] && [ "$ns" != "$name" ]; then
+            log_error "$file: tenant.components.demoRebuild kan niet met tenant.namespace '$ns' (anders dan de tenantnaam). De herbouw draait alleen in de namespace met de naam van de tenant."
+            has_error=1
+        fi
+
+        db=$(yq eval '.tenant.dbType' "$file" 2>/dev/null)
+        if [ "$db" != "postgres" ]; then
+            log_error "$file: tenant.components.demoRebuild werkt alleen met dbType postgres (een eigen Postgres-pod met een eigen volume); deze tenant heeft '$db'. Een gedeelde database (external) wissen valt erbuiten."
+            has_error=1
+        fi
+
+        # Primaire opslag in S3 overleeft het wissen van het volume. De canary-
+        # overrides zetten die aan; een tenant kan hem ook zelf configureren.
+        canary=$(yq eval '.tenant.canary // false' "$file" 2>/dev/null)
+        if [ "${canary,,}" = "true" ] \
+            || [ "$(yq eval '.nextcloud.objectStore.s3.enabled // false' "$file" 2>/dev/null)" = "true" ] \
+            || yq eval '.nextcloud.configs // {} | to_entries | .[].value' "$file" 2>/dev/null | grep -qi 'objectstore'; then
+            log_error "$file: tenant.components.demoRebuild kan niet op een tenant met primaire opslag in S3 (tenant.canary of een objectstore-config). De bestanden staan dan niet op het volume dat de herbouw wist."
+            has_error=1
+        fi
+
+        if [ "$(yq eval '.persistence.nextcloudData.enabled // false' "$file" 2>/dev/null)" = "true" ]; then
+            log_error "$file: tenant.components.demoRebuild kan niet met persistence.nextcloudData.enabled: de herbouw wist alleen pvc/nextcloud-nextcloud, niet een aparte data-PVC."
+            has_error=1
+        fi
+
+        # Elke nacht een eerste installatie: het opstartbudget moet die dragen.
+        local init period threshold budget
+        init=$(effective_value "$file" '.startupProbe.initialDelaySeconds')
+        period=$(effective_value "$file" '.startupProbe.periodSeconds')
+        threshold=$(effective_value "$file" '.startupProbe.failureThreshold')
+        if [[ "$init" =~ ^[0-9]+$ ]] && [[ "$period" =~ ^[0-9]+$ ]] && [[ "$threshold" =~ ^[0-9]+$ ]]; then
+            budget=$((init + period * threshold))
+            if [ $budget -lt $DEMO_REBUILD_MIN_STARTUP_SECONDS ]; then
+                log_error "$file: tenant.components.demoRebuild vraagt een opstartbudget van minstens ${DEMO_REBUILD_MIN_STARTUP_SECONDS}s (elke nacht een eerste installatie, gemeten ongeveer 45 minuten); de startupProbe geeft ${budget}s (${init} + ${period} x ${threshold}). Zet startupProbe.failureThreshold op minstens $(((DEMO_REBUILD_MIN_STARTUP_SECONDS - init + period - 1) / period))."
+                has_error=1
+            fi
+        else
+            log_error "$file: tenant.components.demoRebuild: de startupProbe is niet te lezen (initialDelaySeconds '$init', periodSeconds '$period', failureThreshold '$threshold')."
+            has_error=1
+        fi
+    fi
+
+    return $has_error
+}
+
 # Check for potential secrets in file content
 check_for_secrets() {
     local file="$1"
@@ -679,6 +861,7 @@ validate_tenant_file() {
     validate_frontend_image "$file" || ((file_errors++))
     validate_frontend_keys "$file" || ((file_errors++))
     validate_frontend_branding "$file" || ((file_errors++))
+    validate_demo_rebuild "$file" || ((file_errors++))
     check_for_secrets "$file" || true  # Warnings only
     
     if [ $file_errors -eq 0 ]; then

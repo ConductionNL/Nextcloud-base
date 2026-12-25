@@ -59,6 +59,7 @@ is_platform_file() {
     || [[ "$f" =~ ^${PLATFORM_DIR}/values/db/.*\.yaml$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/values/templates/.*$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/values/canary-overrides.*\.yaml$ ]] \
+    || [[ "$f" =~ ^${PLATFORM_DIR}/values/demo-rebuild-tenants\.yaml$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/argo/.*$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/platform/.*$ ]] \
     || [[ "$f" =~ ^${PLATFORM_DIR}/policy/.*$ ]] \
@@ -86,6 +87,42 @@ for f in "${CHANGED_FILES[@]}"; do
   fi
 done
 
+# tenant.components.demoRebuild wist elke nacht de tenant
+# (charts/tenant-demo-rebuild). Een tenantbestand dat dat blok aanzet, of
+# wijzigt terwijl het aan staat, is dus geen tenant-additieve wijziging en gaat
+# niet zonder venster en canary naar `release`. Uitzetten (enabled: false of
+# het blok weg) blijft tenant-additief, zodat stoppen snel kan. Zonder yq, of
+# als een bestand niet te lezen is: veilig kiezen, dus platform.
+demo_rebuild_block() { # <sha> <pad> -> het blok als JSON, of null
+  git show "$1:$2" 2>/dev/null | yq -o=json -I=0 '.tenant.components.demoRebuild // null' 2>/dev/null
+}
+demo_rebuild_enabled() { # <sha> <pad> -> true|false
+  local v
+  v="$(git show "$1:$2" 2>/dev/null | yq '.tenant.components.demoRebuild.enabled // false' 2>/dev/null)" || v=false
+  [[ "${v,,}" == "true" ]] && echo true || echo false
+}
+HAS_DESTRUCTIVE=false
+DESTRUCTIVE_TENANT_FILES=()
+for tf in "${TENANT_FILES[@]}"; do
+  if ! command -v yq >/dev/null 2>&1; then
+    HAS_DESTRUCTIVE=true
+    DESTRUCTIVE_TENANT_FILES+=("$tf (yq ontbreekt)")
+    continue
+  fi
+  if git cat-file -e "${HEAD_SHA}:${tf}" 2>/dev/null; then
+    after="$(demo_rebuild_block "$HEAD_SHA" "$tf")" || after="onleesbaar"
+    [[ -n "$after" ]] || after="onleesbaar"
+  else
+    after="null"
+  fi
+  before="$(demo_rebuild_block "$BASE_SHA" "$tf")" || before="null"
+  [[ -n "$before" ]] || before="null"
+  if [[ "$after" == "onleesbaar" ]] || { [[ "$before" != "$after" ]] && [[ "$(demo_rebuild_enabled "$HEAD_SHA" "$tf")" == "true" ]]; }; then
+    HAS_DESTRUCTIVE=true
+    DESTRUCTIVE_TENANT_FILES+=("$tf")
+  fi
+done
+
 # Deduplicate tenant names
 declare -A TENANT_SET=()
 for tf in "${TENANT_FILES[@]}"; do
@@ -109,7 +146,9 @@ CHANGED_FILES_COUNT="${#CHANGED_FILES[@]}"
 TENANTS_CSV="$(IFS=,; echo "${TENANTS_SORTED[*]}")"
 
 CLASSIFICATION="tenant-additive"
-if [[ "$HAS_PLATFORM" == true && "$TENANT_COUNT" -gt 0 ]]; then
+if [[ "$HAS_DESTRUCTIVE" == true ]]; then
+  CLASSIFICATION="platform"
+elif [[ "$HAS_PLATFORM" == true && "$TENANT_COUNT" -gt 0 ]]; then
   CLASSIFICATION="mixed"
 elif [[ "$HAS_PLATFORM" == true || "$HAS_OTHER" == true ]]; then
   CLASSIFICATION="platform"
@@ -119,6 +158,13 @@ echo "Changed files (${CHANGED_FILES_COUNT}):"
 for f in "${CHANGED_FILES[@]}"; do
   echo " - $f"
 done
+if [[ "$HAS_DESTRUCTIVE" == true ]]; then
+  echo ""
+  echo "tenant.components.demoRebuild aangezet of gewijzigd (wist de tenant elke nacht), dus platform:"
+  for f in "${DESTRUCTIVE_TENANT_FILES[@]}"; do
+    echo " - $f"
+  done
+fi
 echo ""
 echo "classification=${CLASSIFICATION}"
 echo "changed_tenant_count=${TENANT_COUNT}"

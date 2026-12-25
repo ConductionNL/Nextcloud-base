@@ -1,0 +1,131 @@
+---
+# Nachtelijke herbouw van een demo-tenant, als APARTE Application naast
+# `nc-<tenant>`.
+#
+# Wat het doet: elke nacht de volumes van Nextcloud en Postgres van een
+# demo-tenant wissen. Argo (selfHeal) en de StatefulSet brengen de tenant
+# daarna terug als verse installatie: initdb, Nextcloud-installatie, de
+# app-hook uit values/common.yaml en de demo-data die OpenRegister bij een
+# nieuwe installatie laadt. Alles wat bezoekers maakten is weg; secrets (ESO),
+# certificaat en Ingress blijven staan. Zie docs/DEMO-REBUILD.md.
+#
+# Waarom een eigen ApplicationSet en geen source in `nextcloud-tenants`:
+# dezelfde afweging als bij `nextcloud-tenant-routes`. Een source erbij
+# verandert de spec van alle tenant-Applications. Deze ApplicationSet levert
+# voor de vloot niets op.
+#
+# Twee sleutels, van twee eigenaren. Een tenant krijgt de herbouw alleen als
+# hij BEIDE heeft:
+#
+#   1. hij staat op nextcloud-platform/values/demo-rebuild-tenants.yaml, de
+#      lijst van demo-tenants. Die is van het platform: een wijziging is voor
+#      classify-change.sh een platformwijziging. Een tenantbestand alleen kan
+#      de herbouw dus nooit aanzetten, ook niet op een productie-tenant;
+#   2. zijn eigen bestand zet `components.demoRebuild.enabled: true`, met
+#      confirmWipe.
+#
+# Dat is een matrix: per tenant op de lijst leest de tweede git-generator
+# alleen zijn eigen tenantbestand, en de post-selector houdt alleen
+# `enabled: true` over (een ontbrekende key matcht `In` niet). pathParamPrefix
+# houdt de path-params van de twee git-generators uit elkaar.
+#
+# Bewust GEEN preserveResourcesOnDeletion (anders dan nextcloud-tenants en
+# nextcloud-tenant-routes): deze Application bezit niets met data, alleen een
+# CronJob die elke nacht wist. Valt hij weg (`enabled: false` of het blok weg),
+# dan haalt de resources-finalizer de CronJob, de rechten en het script mee weg.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: nextcloud-tenant-demo-rebuild
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=default"]
+
+  syncPolicy:
+    preserveResourcesOnDeletion: false
+
+  generators:
+    - matrix:
+        generators:
+          # De lijst van demo-tenants (platform). Elk element levert
+          # .demoTenant.
+          - git:
+              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+              revision: release
+              pathParamPrefix: allowlist
+              files:
+                - path: "nextcloud-platform/values/demo-rebuild-tenants.yaml"
+          # Alleen het tenantbestand van die tenant; bestaat het niet, dan
+          # komt er niets.
+          - git:
+              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+              revision: release
+              files:
+                - path: "nextcloud-platform/values/tenants/tenant-{{ .demoTenant }}.yaml"
+
+      # Opt-in in het tenantbestand, zelfde mechaniek als de gateway-selector
+      # in nextcloud-tenant-routes: de geflattende params met dotted keys.
+      selector:
+        matchExpressions:
+          - key: tenant.components.demoRebuild.enabled
+            operator: In
+            values:
+              - "true"
+
+  template:
+    metadata:
+      name: "nc-{{ .tenant.name }}-demo-rebuild"
+      namespace: argocd
+      labels:
+        app.kubernetes.io/part-of: nextcloud-platform
+        nextcloud.platform/tenant: "{{ .tenant.name }}"
+        nextcloud.platform/environment: "{{ .tenant.environment }}"
+      annotations:
+        argocd.argoproj.io/sync-wave: "{{ default \"1\" .tenant.wave }}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: nextcloud-platform
+
+      source:
+        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+        targetRevision: '{{ if eq (toString .tenant.wave) "0" }}HEAD{{ else if eq .tenant.environment "accept" }}release-accept{{ else }}release{{ end }}'
+        path: charts/tenant-demo-rebuild
+        helm:
+          releaseName: "nextcloud-demo-rebuild"
+          # Elke waarde uit het tenantbestand gaat door toJson: een JSON-string
+          # is een geldige YAML-scalar, dus een aanhalingsteken of regeleinde
+          # in een waarde kan geen eigen sleutel (bv. image:) toevoegen.
+          values: |
+            {{- $dr := .tenant.components.demoRebuild }}
+            tenant:
+              name: {{ .tenant.name | toJson }}
+            # De naam van de lijst van demo-tenants; de chart rendert alleen
+            # als die gelijk is aan tenant.name.
+            demoAllowlist:
+              tenant: {{ .demoTenant | toJson }}
+            demoRebuild:
+              enabled: true
+              confirmWipe: {{ default "" $dr.confirmWipe | toJson }}
+              schedule: {{ default "0 2 * * *" $dr.schedule | toJson }}
+
+      # Altijd de namespace met de naam van de tenant, nooit tenant.namespace:
+      # een overgenomen of verkeerde namespace-override kan de Job zo niet bij
+      # een andere tenant neerzetten. De chart weigert bovendien te renderen
+      # als namespace en tenantnaam verschillen.
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{ .tenant.name }}"
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          # De namespace bestaat al; die is van de tenant-Application.
+          - CreateNamespace=false
+          - PrunePropagationPolicy=foreground

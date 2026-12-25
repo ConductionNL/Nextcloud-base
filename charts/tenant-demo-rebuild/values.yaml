@@ -1,0 +1,94 @@
+# Default values, overschreven via de inline values van de ApplicationSet
+# nextcloud-tenant-demo-rebuild. Rendert NIETS tenzij demoRebuild.enabled true is.
+#
+# Deze component WIST elke nacht de tenant: database en datamap. Hij hoort
+# alleen op een demo-tenant. Zie docs/DEMO-REBUILD.md.
+
+tenant:
+  name: ""                 # tenant.name, ook de namespace
+
+# Gezet door de ApplicationSet uit nextcloud-platform/values/demo-rebuild-tenants.yaml,
+# de lijst van demo-tenants van het platform. Moet gelijk zijn aan tenant.name,
+# anders rendert er niets.
+demoAllowlist:
+  tenant: ""
+
+demoRebuild:
+  enabled: false
+
+  # Moet letterlijk tenant.name zijn. Een blok dat van een ander tenantbestand
+  # is overgenomen, rendert dan niet in plaats van een gemeente te wissen.
+  confirmWipe: ""
+
+  # Kubernetes CronJob-syntax in timeZone. Demo-omgevingen worden herbouwd
+  # tussen 02:00 en 04:00 Europe/Amsterdam (besluit Ruben, 23 december 2026);
+  # om 04:00 begint in de winter ook het onderhoudsvenster van Nextcloud
+  # (03:00 tot 07:00 UTC). De start moet daarom 02:00 tot en met 02:42 zijn;
+  # de deadline van de Job volgt uit de startminuut (zie job hieronder).
+  # validate-values.sh en de chart weigeren elk ander schema.
+  schedule: "0 2 * * *"
+  timeZone: Europe/Amsterdam
+
+# Wat de Job aanraakt. Vast door fullnameOverride "nextcloud" in de
+# ApplicationSet nextcloud-tenants en de Postgres-subchart; de Role noemt
+# precies deze namen.
+targets:
+  nextcloudDeployment: nextcloud
+  nextcloudPvc: nextcloud-nextcloud
+  postgresStatefulSet: nextcloud-postgresql
+  postgresPvc: data-nextcloud-postgresql-0
+  postgresPod: nextcloud-postgresql-0
+
+# Adressen van de Kubernetes API-server, als CIDR (bv. 10.250.0.1/32). Een
+# NetworkPolicy kan de API-server niet op label kiezen, dus de egress van de
+# Job gaat alleen naar deze adressen, op 443 en 6443. Per cluster; het staat
+# niet in deze repo en moet door het platform worden ingevuld voordat een
+# tenant de herbouw krijgt. Leeg = de chart rendert niet. Vul in: de adressen
+# uit `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes`
+# en het ClusterIP van de service `default/kubernetes` (sommige CNI's toetsen
+# voor de vertaling naar het endpoint, andere erna).
+apiServer:
+  cidrs: []
+
+image:
+  # kubectl in een klein image. Op digest gepind (manifest list van
+  # alpine/k8s:1.29.2, gecontroleerd op 2026-12-23 tegen registry-1.docker.io):
+  # een opnieuw gepushte tag verandert hier niets. De tag staat erbij voor de
+  # leesbaarheid.
+  repository: alpine/k8s
+  tag: "1.29.2"
+  digest: sha256:a51aa37f0a34ff827c7f2f9cb7f6fbb8f0e290fa625341be14c2fcc4b1880f60
+  pullPolicy: IfNotPresent
+
+job:
+  # Alles moet om 04:00 klaar zijn. Daarom volgt de deadline uit de startminuut
+  # M van het schema (02:M):
+  #
+  #   activeDeadlineSeconds = windowSeconds - startingDeadlineSeconds - 60 x M
+  #                         = 7200 - 60 - 60 x M
+  #
+  # startingDeadlineSeconds telt mee: een Job die tot een minuut te laat start,
+  # is nog steeds om 04:00 klaar. Binnen die deadline wacht het script ten
+  # hoogste goneTimeoutSeconds op de oude PVC's, postgresReadyTimeoutSeconds op
+  # Postgres en marginSeconds voor de rest (kubectl-aanroepen, de trap);
+  # Nextcloud krijgt wat overblijft. Dat moet minstens
+  # minNextcloudReadySeconds zijn (de eerste installatie, gemeten ongeveer 45
+  # minuten, met hetzelfde uur als het opstartbudget van de startupProbe), en
+  # dat lukt tot en met minuut maxStartMinute:
+  #
+  #   7140 - 60 x 42 - 300 - 600 - 120 = 3600
+  windowSeconds: 7200
+  startingDeadlineSeconds: 60
+  goneTimeoutSeconds: 300
+  postgresReadyTimeoutSeconds: 600
+  marginSeconds: 120
+  minNextcloudReadySeconds: 3600
+  maxStartMinute: 42
+  # Tijd voor de opruiming na SIGTERM (replica's terugzetten).
+  terminationGracePeriodSeconds: 60
+
+# Geen requests, alleen limits (Resource Policy in CLAUDE.md).
+resources:
+  limits:
+    cpu: 100m
+    memory: 128Mi
