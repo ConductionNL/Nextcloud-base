@@ -1,17 +1,19 @@
 ---
-# Eén gedeelde Euro-Office document server voor DEMO-tenants
+# Eén gedeelde Collabora Online-server voor DEMO-tenants
 # (tenant.components.documentServer.mode: shared). Zie docs/DOCUMENT-SERVER.md,
 # "Gedeeld voor demo-tenants".
 #
 # Draait in de namespace platform-demo (valt onder `*-demo` in het AppProject
-# nextcloud-platform), op https://office.demo.commonground.nu. Alle
-# demo-tenants delen deze server en één JWT-sleutel (office-demo-jwt in
-# nextcloud-platform). Nooit voor een klant-tenant: die krijgt
+# nextcloud-platform), op https://office.demo.commonground.nu. Alleen de
+# Nextclouds in wopiHosts mogen hem gebruiken (Collabora alias groups); er is
+# geen gedeelde sleutel. Nooit voor een klant-tenant: die krijgt
 # mode: dedicated.
 #
-# Host en namespace staan ook in de ApplicationSets nextcloud-tenants en
-# nextcloud-tenant-document-server; run-document-server-tests.sh toetst dat ze
-# gelijk zijn.
+# Een demo-tenant erbij of eraf = een regel in wopiHosts erbij of eraf, in
+# dezelfde PR als het tenantbestand. run-document-server-tests.sh eist dat
+# wopiHosts precies de tenants met mode: shared noemt, met hun eigen host.
+# Host en namespace staan ook in de ApplicationSet nextcloud-tenants; de suite
+# toetst dat ze gelijk zijn.
 #
 # Komt pas na een handmatige sync van nextcloud-platform-bootstrap. Volgt
 # `release`, zoals de productietenants.
@@ -39,22 +41,23 @@ spec:
         documentServer:
           enabled: true
           server: true
+          # Geen Nextcloud in deze namespace, dus geen ConfigMap voor
+          # Nextcloud. Elke demo-tenant krijgt de zijne uit
+          # nextcloud-tenant-document-server.
+          tenantConfig: false
           host: office.demo.commonground.nu
-          jwt:
-            source: shared
-            generateSharedSource: true
+          # Eén regel per tenant met mode: shared (namespace en de host van
+          # het tenantbestand). Leeg = de server vertrouwt niemand.
+          wopiHosts: []
           # Eén server voor alle demo-tenants: meer ruimte dan een eigen
-          # server, minder dan vier eigen servers samen.
+          # server. Inschatting, niet gemeten.
           resources:
             requests:
-              cpu: "1"
-              memory: 4Gi
+              cpu: 500m
+              memory: 1Gi
             limits:
               cpu: "4"
-              memory: 8Gi
-          storage:
-            cache: 20Gi
-            db: 5Gi
+              memory: 4Gi
   destination:
     server: https://kubernetes.default.svc
     namespace: platform-demo

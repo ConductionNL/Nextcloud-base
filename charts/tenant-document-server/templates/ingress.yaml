@@ -1,14 +1,16 @@
 {{- if and .Values.documentServer.enabled .Values.documentServer.server }}
 {{- include "document-server.guard" . }}
 {{- $host := .Values.documentServer.host }}
-# Ingang voor de browser (DocumentServerUrl). Eigen host met een eigen
-# Let's Encrypt-certificaat via HTTP-01, net als de Nextcloud-Ingress.
+# Ingang voor de browser (richdocuments public_wopi_url). Eigen host met een
+# eigen Let's Encrypt-certificaat via HTTP-01, net als de Nextcloud-Ingress.
 # De editor gebruikt websockets; ingress-nginx geeft die door, de lange
-# timeouts houden een open document in leven.
+# timeouts houden een open document in leven. upstream-hash-by houdt alle
+# verzoeken voor één document (zelfde WOPISrc) bij dezelfde pod, ook tijdens
+# een update.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: documentserver
+  name: collabora
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "document-server.labels" . | nindent 4 }}
@@ -17,10 +19,11 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-body-size: "100m"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$arg_WOPISrc"
 spec:
   ingressClassName: {{ .Values.documentServer.ingress.className }}
   tls:
-    - secretName: {{ printf "documentserver-%s-tls" .Values.tenant.name | trunc 253 }}
+    - secretName: {{ printf "collabora-%s-tls" .Values.tenant.name | trunc 253 }}
       hosts:
         - {{ $host | quote }}
   rules:
@@ -31,7 +34,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: documentserver
+                name: collabora
                 port:
                   name: http
 {{- end }}

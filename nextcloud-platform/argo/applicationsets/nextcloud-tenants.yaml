@@ -110,7 +110,7 @@ spec:
               {{- $dsShared := eq (toString .tenant.components.documentServer.mode) "shared" -}}
               {{- /* mode shared: de gedeelde demo-server uit argo/apps/platform-demo-office.yaml. */ -}}
               {{- $dsHost := ternary "office.demo.commonground.nu" (default (printf "office.%s" $host) .tenant.components.documentServer.host) $dsShared -}}
-              {{- $dsInternal := printf "http://documentserver.%s.svc.cluster.local/" (ternary "platform-demo" $ns $dsShared) -}}
+              {{- $dsInternal := printf "http://collabora.%s.svc.cluster.local:9980" (ternary "platform-demo" $ns $dsShared) -}}
               fullnameOverride: "nextcloud"
               commonLabels:
                 nextcloud.platform/tenant: "{{ .tenant.name }}"
@@ -121,43 +121,12 @@ spec:
                 trustedDomains:
                   - "{{ $host }}"
                   {{- if $dsOn }}
-                  # De document server haalt bestanden op en meldt het opslaan
-                  # via de interne Service (StorageUrl). Net als elke trusted
-                  # domain alleen bij de eerste installatie geschreven; zie
+                  # Collabora belt Nextcloud terug via de interne Service
+                  # (wopi_callback_url). Net als elke trusted domain alleen bij
+                  # de eerste installatie geschreven; zie
                   # docs/DOCUMENT-SERVER.md voor een bestaande tenant.
                   - "nextcloud.{{ $ns }}.svc.cluster.local"
                   {{- end }}
-                {{- if $dsOn }}
-                # Nextcloud Office: de app eurooffice leest deze systeemwaarden
-                # zolang in zijn eigen beheerinstellingen niets is opgeslagen
-                # (de app-config gaat voor). De JWT-sleutel staat niet in deze
-                # ConfigMap maar in de Secret eurooffice-jwt (ESO), die als
-                # bestand gemount is: optional, zodat de pod start als ESO hem
-                # nog niet heeft geschreven, en kubelet vult hem daarna aan.
-                configs:
-                  eurooffice.config.php: |-
-                    <?php
-                    $eoJwtFile = '/run/secrets/eurooffice/jwt-secret';
-                    $CONFIG = array (
-                      'eurooffice' => array (
-                        'DocumentServerUrl' => 'https://{{ $dsHost }}/',
-                        'DocumentServerInternalUrl' => '{{ $dsInternal }}',
-                        'StorageUrl' => 'http://nextcloud.{{ $ns }}.svc.cluster.local:8080/',
-                        'jwt_secret' => is_readable($eoJwtFile) ? trim((string) file_get_contents($eoJwtFile)) : '',
-                        'jwt_header' => 'Authorization',
-                      ),
-                    );
-                extraVolumes:
-                  - name: eurooffice-jwt
-                    secret:
-                      secretName: eurooffice-jwt
-                      optional: true
-                      defaultMode: 0440
-                extraVolumeMounts:
-                  - name: eurooffice-jwt
-                    mountPath: /run/secrets/eurooffice
-                    readOnly: true
-                {{- end }}
                 extraEnv:
                   - name: PHP_MEMORY_LIMIT
                     value: "{{ $phpMemoryLimit }}"
@@ -174,6 +143,25 @@ spec:
                   # vars above stay for backward compatibility and win.
                   - name: CONDUCTION_APP_VERSIONS
                     value: "{{ join " " $pins }}"
+                  {{- end }}
+                  {{- if $dsOn }}
+                  # Nextcloud Office: de conduction-apps-hook zet deze waarden
+                  # met occ in de app-config van richdocuments. De allowlist
+                  # komt uit de ConfigMap richdocuments-wopi
+                  # (charts/tenant-document-server, door het platform per
+                  # cluster ingevuld); ontbreekt die, dan zet de hook niets.
+                  - name: RICHDOCUMENTS_WOPI_URL
+                    value: {{ $dsInternal | toJson }}
+                  - name: RICHDOCUMENTS_PUBLIC_WOPI_URL
+                    value: {{ printf "https://%s" $dsHost | toJson }}
+                  - name: RICHDOCUMENTS_WOPI_CALLBACK_URL
+                    value: {{ printf "http://nextcloud.%s.svc.cluster.local:8080" $ns | toJson }}
+                  - name: RICHDOCUMENTS_WOPI_ALLOWLIST
+                    valueFrom:
+                      configMapKeyRef:
+                        name: richdocuments-wopi
+                        key: wopi_allowlist
+                        optional: true
                   {{- end }}
                   - name: APPAPI_ENABLED
                     value: '{{ ternary "true" "false" $appapiEnabled }}'

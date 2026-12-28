@@ -1,6 +1,6 @@
 apiVersion: v2
 name: tenant-document-server
-description: Euro-Office document server (Nextcloud Office) als eigen workload naast een tenant. Rendert alleen voor tenants die tenant.components.documentServer aanzetten.
+description: Collabora Online (Nextcloud Office) als eigen workload naast een tenant, of als gedeelde server voor demo-tenants. Rendert alleen voor tenants die tenant.components.documentServer aanzetten.
 type: application
-version: 1.0.0
-appVersion: "v9.3.8"
+version: 2.0.0
+appVersion: "26.04.7.1.1"

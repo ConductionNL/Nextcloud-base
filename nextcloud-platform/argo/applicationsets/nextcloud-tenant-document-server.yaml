@@ -1,13 +1,15 @@
 ---
-# Euro-Office document server per tenant, als APARTE Application naast
+# Collabora Online (Nextcloud Office) per tenant, als APARTE Application naast
 # `nc-<tenant>`. Zie docs/DOCUMENT-SERVER.md.
 #
-# Wat het levert bij mode: dedicated: een StatefulSet met de document server
-# (Nextcloud Office), een Service, een Ingress op office.<tenant-host> en de
-# JWT-sleutel via ESO. Bij mode: shared alleen een kopie van de JWT-sleutel van
-# de gedeelde demo-server (argo/apps/platform-demo-office.yaml).
-# De Nextcloud-kant (app eurooffice, URL's en JWT in eurooffice.config.php)
-# zet `nextcloud-tenants` op basis van dezelfde sleutel in het tenantbestand.
+# Wat het levert bij mode: dedicated: een Deployment met Collabora, een
+# Service, een Ingress op office.<tenant-host> en de ConfigMap
+# richdocuments-wopi (wopi_allowlist voor Nextcloud). Bij mode: shared alleen
+# die ConfigMap; de server is de gedeelde demo-server
+# (argo/apps/platform-demo-office.yaml).
+# De Nextcloud-kant (app richdocuments, de URL's als env voor de hook, het
+# interne trusted domain) zet `nextcloud-tenants` op basis van dezelfde sleutel
+# in het tenantbestand.
 #
 # Waarom een eigen ApplicationSet en geen vierde source in `nextcloud-tenants`:
 # dezelfde afweging als bij `nextcloud-tenant-routes`. Een source erbij
@@ -17,8 +19,8 @@
 # matcht `In` niet.
 #
 # Uitzetten: `enabled: false`. Door `preserveResourcesOnDeletion: true` (zoals
-# de andere ApplicationSets) blijven de StatefulSet en de PVC's dan staan;
-# docs/DOCUMENT-SERVER.md beschrijft het opruimen.
+# de andere ApplicationSets) blijven de Deployment, de Service, de Ingress en
+# de ConfigMap dan staan; docs/DOCUMENT-SERVER.md beschrijft het opruimen.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -84,29 +86,28 @@ spec:
             {{- $computedHost = printf "%s.%s.commonground.nu" $org $omgeving -}}
             {{- end -}}
             {{- $host := default $computedHost .tenant.hostname -}}
+            {{- $ns := default .tenant.name .tenant.namespace -}}
             {{- $ds := .tenant.components.documentServer -}}
             {{- $dsHost := default (printf "office.%s" $host) $ds.host }}
             tenant:
-              name: "{{ $name }}"
+              name: {{ $name | toJson }}
             documentServer:
               enabled: true
               {{- if eq (toString $ds.mode) "shared" }}
               # Gedeelde demo-server (argo/apps/platform-demo-office.yaml):
-              # hier alleen de kopie van de gedeelde JWT-sleutel.
+              # hier alleen de ConfigMap voor Nextcloud.
               server: false
-              jwt:
-                source: shared
               {{- else }}
-              host: "{{ $dsHost }}"
+              host: {{ $dsHost | toJson }}
+              wopiHosts:
+                - namespace: {{ $ns | toJson }}
+                  host: {{ $host | toJson }}
               {{- with $ds.imageTag }}
               image:
-                tag: "{{ . }}"
+                tag: {{ . | toJson }}
               {{- end }}
               {{- with $ds.resources }}
               resources: {{ toJson . }}
-              {{- end }}
-              {{- with $ds.storage }}
-              storage: {{ toJson . }}
               {{- end }}
               {{- end }}
 
