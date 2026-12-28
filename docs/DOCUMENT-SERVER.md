@@ -38,14 +38,29 @@ Optioneel, alleen bij `mode: dedicated`:
 
 | Sleutel | Default | Betekenis |
 |---|---|---|
-| `host` | `office.<tenant-host>` | hostnaam waarop de browser de editor laadt |
+| `host` | `office.<tenant-host>` | hostnaam waarop de browser de editor laadt; verplicht voor een tenant op een eigen domein |
 | `imageTag` | `26.04.7.1.1@sha256:4bd55e0c…` | tag van `docker.io/collabora/code` plus de digest van de manifest list |
-| `resources` | requests 250m / 512Mi, limits 2 / 2Gi | wordt gemerged met de default |
+| `resources` | requests 250m / 512Mi / 1Gi ephemeral-storage, limits 2 / 2Gi / 4Gi | wordt gemerged met de default |
 
-`validate-values.sh` weigert: `enabled` als tekst, een ontbrekende of onbekende
-`mode`, `richdocuments` niet in `apps.enabled`, `eurooffice` ernaast, een pin
-op `richdocuments`, een Nextcloud-image buiten 31 t/m 35, een `imageTag`
-zonder digest, geheugen zonder `Mi` of `Gi` en elke onbekende sleutel.
+`validate-values.sh` weigert:
+
+- `enabled` als tekst, een ontbrekende of onbekende `mode`, elke onbekende
+  sleutel, en `tenant.components` dat geen map is;
+- `richdocuments` niet in `apps.enabled`, `eurooffice` ernaast, een pin op
+  `richdocuments`, een Nextcloud-image buiten 31 t/m 35;
+- bij `shared`: `host`, `imageTag` of `resources`;
+- een `imageTag` zonder digest; onder `resources.requests` en
+  `resources.limits` alleen `cpu` (bv. `500m` of `2`), `memory` en
+  `ephemeral-storage` (in `Mi` of `Gi`);
+- een office-host die al de office-host van een andere tenant is, de
+  Nextcloud-host van een tenant, of `office.demo.commonground.nu`; een tenant
+  op een eigen domein zonder expliciete `host`;
+- de component samen met `tenant.gateway.nextcloud: true` (zie "Het publieke
+  WOPI-pad").
+
+Die vormcontroles draaien ook bij `enabled: false`. Staat `richdocuments` in
+`apps.enabled` zonder de component, of met `enabled: false`, dan geeft de
+validator een waarschuwing.
 
 ## Wat er dan gebeurt
 
@@ -53,79 +68,191 @@ Twee ApplicationSets lezen dezelfde sleutel.
 
 | Waar | Wat |
 |---|---|
-| `nextcloud-tenant-document-server` (Application `nc-<tenant>-document-server`) | chart `charts/tenant-document-server`: Deployment `collabora` (1 replica), Service `collabora` (poort 9980), Ingress op de office-host met een eigen Let's Encrypt-certificaat (HTTP-01), ConfigMap `richdocuments-wopi` met `wopi_allowlist` |
-| `nextcloud-tenants` (bestaand) | vier env-vars voor de hook, en `nextcloud.<namespace>.svc.cluster.local` als trusted domain |
+| `nextcloud-tenant-document-server` (Application `nc-<tenant>-document-server`) | chart `charts/tenant-document-server`: Deployment `collabora` (1 replica), Service `collabora` (poort 9980), Ingress op de office-host met een eigen Let's Encrypt-certificaat (HTTP-01), ConfigMap `richdocuments-wopi` met `wopi_allowlist`, en de Ingress `richdocuments-wopi-deny` op de Nextcloud-host |
+| `nextcloud-tenants` (bestaand) | vier env-vars voor de hook, en `nextcloud.<namespace>.svc.cluster.local` als trusted domain bij een eerste installatie |
 
-De conduction-apps-hook (`values/common.yaml`) installeert `richdocuments` en
-zet daarna met `occ config:app:set richdocuments`:
+De conduction-apps-hook (`values/common.yaml`) installeert `richdocuments`,
+voegt het interne adres `nextcloud.<namespace>.svc.cluster.local` toe aan
+`trusted_domains` (op de eerste vrije index, alleen als het er nog niet
+staat; dus ook voor een tenant die al draaide) en zet daarna met
+`occ config:app:set richdocuments`:
 
 | App-config | Waarde | Wie gebruikt hem |
 |---|---|---|
-| `wopi_allowlist` | uit de ConfigMap, zie hieronder | Nextcloud: alleen deze adressen mogen de WOPI-endpoints aanroepen |
+| `wopi_allowlist` | uit de ConfigMap, zie "De allowlist" | Nextcloud: alleen deze adressen mogen de WOPI-endpoints aanroepen |
 | `wopi_url` | `http://collabora.<namespace>.svc.cluster.local:9980` | Nextcloud naar Collabora (discovery, conversie) |
 | `public_wopi_url` | `https://office.<tenant-host>` | de browser; ook de CSP van Nextcloud |
 | `wopi_callback_url` | `http://nextcloud.<namespace>.svc.cluster.local:8080` | Collabora naar Nextcloud (ophalen, opslaan) |
 | `disable_certificate_verification` | `no` | blijft uit |
 
-Alle vier of niets: ontbreekt er een, of is de allowlist geen IPv4-CIDR of
-`/0`, dan logt de hook een ERROR, zet hij niets en probeert hij het bij de
-volgende start opnieuw. De waarden staan in de state-sleutel van de hook: een
-andere waarde laat hem opnieuw draaien. Een beheerder die ze in de app wijzigt,
-wordt pas overschreven als de waarden in git veranderen.
+Eerst controleert de hook alle vier. Ontbreekt er een, is een entry van de
+allowlist geen IPv4-CIDR van /8 tot en met /32 (met octetten tot en met 255,
+niet beginnend met 0, zonder witruimte of lege entries), of is `public_wopi_url` geen `https://`,
+dan logt hij een ERROR, zet hij niets en probeert hij het bij de volgende
+start opnieuw. Daarna zet hij de sleutels een voor een, de allowlist eerst.
+Faalt een `occ`-aanroep halverwege, dan blijven de sleutels ervoor staan, wordt
+de state niet geschreven en zet de volgende start ze allemaal opnieuw. De
+waarden staan in de state-sleutel van de hook: een andere waarde laat hem
+opnieuw draaien. Een beheerder die ze in de app wijzigt, wordt pas
+overschreven als de waarden in git veranderen.
 
-Tenants zonder de sleutel renderen byte voor byte gelijk;
-`BASE_REF=origin/main nextcloud-platform/tests/run-document-server-tests.sh`
-toetst dat.
+Tenants zonder de sleutel renderen byte voor byte gelijk aan `main`.
+`run-document-server-tests.sh` toetst dat met `BASE_REF=origin/main`, en
+`scripts/verify.sh` zet die als `origin/main` er is (in CI wel). Het is een
+meting voor de merge: na de merge is `main` de werkboom zelf en vergelijkt de
+toets niets meer.
 
 ## De allowlist (platform, per cluster)
 
 Collabora roept Nextcloud aan vanaf het adres van zijn pod. Dat adres staat
-niet vast en hangt van het cluster af, dus het staat niet in de tenantbestanden
-maar in `charts/tenant-document-server/values.yaml`:
+niet vast en hangt van het cluster af. Er staat geen clusteradres in deze
+repo: de ApplicationSet `nextcloud-tenant-document-server` leest het pod-netwerk
+uit een annotatie op Argo's cluster-Secret voor `in-cluster`, met een
+`clusters`-generator in een matrix met de tenantbestanden. Dezelfde Secret
+draagt de annotatie `nextcloud.platform/apiserver-cidrs` van de nachtelijke
+herbouw (#229).
 
-```yaml
-wopiAllowlist:
-  cidrs: []   # het pod-netwerk van het cluster, bv. ["100.96.0.0/11"]
+Eenmalig, door het platform, op het cluster. Kijk eerst of er al een
+cluster-Secret voor `in-cluster` is, zodat je hem niet overschrijft:
+
+```bash
+kubectl -n argocd get secret -l argocd.argoproj.io/secret-type=cluster
 ```
 
-Leeg, `0.0.0.0/0` of geen IPv4-CIDR: de chart rendert niet, dus elke
-`nc-<tenant>-document-server` faalt zichtbaar in Argo tot het platform hem
-invult. Nextcloud leest de ConfigMap als env bij de start van de container:
-staat hij er nog niet, of verandert hij, herstart dan Nextcloud
-(`kubectl -n <tenant> rollout restart deploy/nextcloud`).
+Bestaat hij, zet dan het label en de annotatie erop:
 
-De allowlist is de tweede grens; de eerste is het access token per bestand dat
-Nextcloud uitgeeft. Hij leunt op het adres dat Nextcloud ziet. Omdat
-`trusted_proxies` in `values/common.yaml` ook pod-netwerken noemt, telt
-Nextcloud daar `X-Forwarded-For` mee. Niet getest of dat van buitenaf een
-adres in de allowlist laat lijken.
+```bash
+kubectl -n argocd label secret <naam-van-de-secret> nextcloud.platform/document-server=true
+kubectl -n argocd annotate secret <naam-van-de-secret> \
+  nextcloud.platform/pod-cidrs="<pod-CIDR>[,<pod-CIDR>]"
+```
+
+Bestaat hij niet, maak hem dan zo:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: in-cluster
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: cluster
+    nextcloud.platform/document-server: "true"
+  annotations:
+    nextcloud.platform/pod-cidrs: "<pod-CIDR>[,<pod-CIDR>]"
+stringData:
+  name: in-cluster
+  server: https://kubernetes.default.svc
+```
+
+De waarde: de IPv4-CIDR's van het pod-netwerk, gescheiden door een komma,
+zonder spaties: de cluster-CIDR van de CNI, niet de /24 per node (die
+verandert met elke nieuwe node). Elke entry /8 tot en met /32.
+
+Het faalt dicht:
+
+- **Geen Secret of geen label:** de matrix levert niets op, dus geen
+  `nc-<tenant>-document-server`. Nextcloud start gewoon; de hook logt een
+  ERROR omdat de allowlist ontbreekt en zet Office niet aan.
+- **Geen of een lege annotatie:** de lijst wordt `[]` (`index` met `default
+  ""`, zodat `splitList` nooit op nil draait), en de chart weigert te renderen.
+  De Application staat dan zichtbaar op fout in Argo.
+- **Een foute entry** (witruimte, octet boven 255, prefix korter dan /8, geen
+  IPv4): de chart weigert te renderen, en de hook zou hem ook weigeren.
+
+Nextcloud krijgt de allowlist als env uit de ConfigMap
+(`configMapKeyRef`, `optional: true`, zodat Nextcloud ook zonder de ConfigMap
+start). Env leest een container alleen bij zijn start. Herstart Nextcloud
+daarom als vaste stap na de eerste sync van `nc-<tenant>-document-server` en
+na elke wijziging van de annotatie:
+
+```bash
+kubectl -n <tenant> rollout restart deploy/nextcloud
+```
+
+Tot die herstart werkt Office niet (eerste keer) of geldt de oude allowlist
+(na een wijziging). De hook logt een ERROR in de containerlog zolang de
+allowlist ontbreekt.
+
+## Het publieke WOPI-pad
+
+Collabora roept Nextcloud alleen via het interne adres aan
+(`wopi_callback_url`), nooit via de publieke host. De chart zet daarom op de
+Nextcloud-host van elke tenant met de component `/apps/richdocuments/wopi` en
+`/index.php/apps/richdocuments/wopi` dicht: een Ingress
+`richdocuments-wopi-deny` voor die paden (pathType `Prefix`), met als backend
+een Service zonder pods. ingress-nginx kiest bij Ingresses voor dezelfde host
+het langste passende pad, dus die paden gaan voor op `/` van de
+Nextcloud-Ingress, en het verzoek eindigt op een 503 van ingress-nginx in
+plaats van bij Nextcloud. Er zijn geen snippet-annotaties voor nodig.
+
+Daarmee is de vraag of een `X-Forwarded-For` van buiten een adres in de
+allowlist kan laten lijken niet meer relevant voor WOPI: van buiten komt
+niemand bij de WOPI-endpoints. De allowlist scheidt alleen nog verkeer binnen
+het cluster, en het access token per bestand blijft de eerste grens. Dat geldt
+voor `dedicated` en `shared` allebei.
+
+Wat het kost: de browser zelf roept het WOPI-pad niet nodig aan
+(`richdocuments` 12.0.4 heeft een `unlockFile` in `src/document.js` die het
+doet, maar die endpoints vragen al een adres uit de allowlist). Federatief
+bewerken, waarbij de Collabora van een andere Nextcloud deze tenant via de
+publieke host aanroept, werkt hierdoor niet.
+
+Grens: dit staat op de Ingress. Een tenant achter de Gateway API-route
+(`tenant.gateway.nextcloud: true`) zou het pad open laten; de validator
+weigert die combinatie tot de route dezelfde regel heeft.
 
 ## De server zelf
 
 - Distroless image, entrypoint `coolwsd --use-env-vars`. Configuratie via
   env (`server_name`, `aliasgroupN`, `content_security_policy`) en via `args`
-  (`--o:`-opties). `extra_params` leest coolwsd niet uit de omgeving.
+  (`--o:`-opties). `extra_params` leest coolwsd volgens de Collabora-docs niet
+  uit de omgeving.
 - TLS eindigt op de Ingress: `--o:ssl.enable=false --o:ssl.termination=true`.
 - Geen admin console: `--o:admin_console.enable=false`, en er staan geen
   `username` en `password`.
 - Alleen de Nextclouds in `wopiHosts`: `--o:storage.wopi.alias_groups[@mode]=groups`
   en per Nextcloud een `aliasgroupN` met het interne adres (waarlangs Collabora
-  terugbelt) en de publieke host als alias. Zonder `wopiHosts` vertrouwt de
-  server niemand. `content_security_policy` zet `frame-ancestors` op de
-  publieke hosts, omdat de pagina in de browser daar staat en niet op het
-  interne adres.
-- Geen database, geen PVC: open documenten staan in het geheugen en gaan terug
-  naar Nextcloud. Bij SIGTERM schrijft coolwsd ze terug (grace period 60 s).
+  terugbelt) en de publieke host als alias, beide zonder regex-escapes.
+  coolwsd escapet de punten zelf en vergelijkt host en poort letterlijk
+  (gemeten). Zonder `wopiHosts` weigert de server elke WOPISrc (gemeten).
+  `content_security_policy` zet `frame-ancestors` op de publieke hosts, omdat
+  de pagina in de browser daar staat en niet op het interne adres.
+- Externe data in een document (`net.lok_allow`, bv. `=WEBSERVICE()` of een
+  afbeelding via een URL): niet gezet, het image heeft een lege sectie. Een
+  document mag dan alleen data halen bij de hosts en aliassen van de alias
+  groups en bij de host waar het vandaan komt; geen privé-ranges (gemeten).
+  Bij `dedicated` is dat de eigen Nextcloud (intern en publiek), bij `shared`
+  de Nextcloud van elke demo-tenant in `wopiHosts`.
+- Geen database, geen PVC: open documenten staan in de schrijflaag van de
+  container en gaan terug naar Nextcloud. Bij SIGTERM schrijft coolwsd ze terug
+  (grace period 60 s). `ephemeral-storage` begrenst die schrijflaag plus `/tmp`
+  (een `emptyDir` met `sizeLimit` 1Gi); boven de limit zet de kubelet de pod
+  eruit.
+- `strategy: Recreate`, één replica: bij een update stopt de oude pod eerst en
+  start de nieuwe daarna. Er draaien nooit twee pods met hetzelfde document
+  open; de prijs is een korte pauze zonder editor. `upstream-hash-by:
+  $arg_WOPISrc` op de Ingress telt pas als er ooit meer replica's komen.
+  Websockets gaan door ingress-nginx; de timeouts staan op een uur.
+- Probes: startup, readiness en liveness op `/`, zoals de Helm-chart van
+  Collabora zelf. `/livez` en `/readyz` bestaan ook in 26.04.7.1.1 (gemeten:
+  200 `ok`), maar wat ze anders doen dan `/` is niet gemeten.
 - Draait als gebruiker 1001, `runAsNonRoot`, geen capabilities, geen privilege
-  escalation, seccomp `RuntimeDefault`. Collabora isoleert elk document dan
-  met Landlock (vanaf 26.04.4.1). Heeft de node-kernel geen Landlock, dan stopt
-  coolwsd (`Forced Exit with code: 70`) en herstart de pod. Controle:
-  `kubectl -n <ns> logs deploy/collabora | grep -e "fallback jail" -e "jail successfully"`.
-- Probes: startup en liveness op `/livez`, readiness op `/readyz`. `/readyz`
-  faalt ook als de server vol zit; daarom niet als liveness.
-- De Ingress houdt elk document bij één pod (`upstream-hash-by: $arg_WOPISrc`),
-  ook als er tijdens een update kort twee draaien. Websockets gaan door
-  ingress-nginx; de timeouts staan op een uur.
+  escalation, seccomp `RuntimeDefault`. Wat coolwsd dan doet, gemeten:
+  - Zijn voorkeur, een chroot-jail per document, lukt niet: `coolforkit-caps`
+    start alleen met `CAP_CHOWN`, `CAP_FOWNER` en `CAP_SYS_CHROOT`, en de
+    variant met user namespaces (`coolforkit-ns`) krijgt van de seccomp-default
+    geen `unshare`.
+  - Daarom de "fallback jail": elk document in een eigen kit-proces dat zich
+    met Landlock afsluit (`Landlock jail successfully created`, ABI 3: alleen
+    het bestandssysteem, geen netwerkregels), zonder chroot en zonder eigen
+    mount namespace.
+  - Zonder Landlock in de node-kernel is er geen jail: coolwsd stopt met
+    `Forced Exit with code: 70` en de pod herstart in een lus. Er is geen
+    modus zonder isolatie.
+
+  Controle op het cluster:
+  `kubectl -n <ns> logs deploy/collabora | grep -e "Landlock available as a fallback jail" -e "Landlock jail successfully created"`.
 
 ## Gedeeld voor demo-tenants (`mode: shared`)
 
@@ -144,15 +271,32 @@ tenant:
 
 | Onderdeel | Waar |
 |---|---|
-| server | `argo/apps/platform-demo-office.yaml`, Application `platform-demo-office`, namespace `platform-demo`, host `office.demo.commonground.nu`, zelfde chart |
-| welke Nextclouds hem mogen gebruiken | `wopiHosts` in die Application: één regel per shared tenant (namespace en host) |
-| per demo-tenant | Application `nc-<tenant>-document-server` met alleen de ConfigMap `richdocuments-wopi` |
+| server | Application `demo-office` (`argo/apps/demo-office.yaml`), namespace `platform-demo`, host `office.demo.commonground.nu`, zelfde chart |
+| values van de server, met `wopiHosts` | `charts/tenant-document-server/values-demo-office.yaml`: één regel per shared tenant (namespace en host) |
+| per demo-tenant | Application `nc-<tenant>-document-server` met alleen de ConfigMap `richdocuments-wopi` en de Ingress `richdocuments-wopi-deny` |
 | Nextcloud | dezelfde vier waarden, met de host en het interne adres van de demo-server; `wopi_callback_url` blijft de eigen Nextcloud |
 
-Een demo-tenant erbij is dus twee wijzigingen in één PR: het tenantbestand en
-een regel in `wopiHosts`. `run-document-server-tests.sh` eist dat `wopiHosts`
-precies de tenants met `mode: shared` noemt, met hun eigen host. `host`,
-`imageTag` en `resources` gelden niet bij `shared`; de validator weigert ze.
+Een demo-tenant erbij is twee wijzigingen in één PR: het tenantbestand en een
+regel in `wopiHosts` in `values-demo-office.yaml`.
+`run-document-server-tests.sh` eist dat `wopiHosts` precies de tenants met
+`mode: shared` noemt, met hun eigen host. `host`, `imageTag` en `resources`
+gelden niet bij `shared`; de validator weigert ze.
+
+Zo'n PR is geen tenant-PR: `values-demo-office.yaml` staat buiten
+`values/tenants/`, dus `classify-change.sh` maakt er `platform` van, met het
+merge-venster dat daarbij hoort. Een handmatige sync van
+`nextcloud-platform-bootstrap` is niet nodig: de Application `demo-office`
+leest zijn values van `release`, net als de tenant, dus beide gaan live bij
+dezelfde promotie.
+
+De Application `demo-office` zelf komt er één keer bij met een handmatige sync
+van `nextcloud-platform-bootstrap` (die leest `argo/` van `HEAD`). Tot de
+chart op `release` staat geeft hij een ComparisonError. Volgorde: eerst
+promoveren naar `release`, dan bootstrap syncen.
+
+De namespace `platform-demo` krijgt geen label `app.kubernetes.io/part-of:
+nextcloud-platform`: dat label laten de NetworkPolicies van Redis en PgBouncer
+toe, en Collabora heeft geen van beide nodig.
 
 **Wat een demo-tenant inlevert ten opzichte van `dedicated`:**
 
@@ -160,14 +304,15 @@ precies de tenants met `mode: shared` noemt, met hun eigen host. `host`,
   Nextcloud de server mag gebruiken, staat in `wopiHosts` (alias groups), en
   een document openen kan alleen met een access token dat de eigen Nextcloud
   uitgeeft. Wel draaien de documenten van alle demo's in dezelfde coolwsd,
-  elk in een eigen proces met Landlock, niet in een eigen namespace.
-- **De server bereikt elke gedeelde Nextcloud intern.** Een document mag
-  externe data ophalen van de hosts in de alias groups (bv. `=WEBSERVICE()` of
-  een afbeelding via een URL), dus een document uit de ene demo kan adressen
-  op de Nextcloud van een andere demo laten ophalen, zonder inlog.
+  elk in een eigen kit-proces met een Landlock-jail (zie "De server zelf"),
+  niet in een eigen namespace of chroot.
+- **Een document kan de andere demo-Nextclouds aanroepen.** Externe data mag
+  van elke host in de alias groups komen (`net.lok_allow`, gemeten), dus een
+  document uit de ene demo kan adressen op de Nextcloud van een andere demo
+  laten ophalen, zonder inlog. Andere adressen in het cluster niet.
 - **De allowlist is breed.** Het pod-netwerk staat in `wopi_allowlist` van elke
   demo-Nextcloud, dus ook andere pods in het cluster passeren die grens; het
-  access token blijft nodig.
+  access token blijft nodig. Van buiten is het WOPI-pad dicht.
 - **Gedeelde storing en gedeelde last.** Valt de server om of loopt hij vol,
   dan zijn alle demo's tegelijk zonder Office. Eén drukke demo vertraagt de
   rest. Een update raakt ze allemaal tegelijk.
@@ -178,14 +323,17 @@ Daarom nooit voor een klant-tenant.
 
 ## Waarom zo
 
-- **Collabora Online, niet Euro-Office.** Collabora is op de meeste punten
-  verder: een volwassen image dat als gewone gebruiker draait zonder
-  capabilities, geen eigen database of message queue in de container, echte
-  health-endpoints, documentisolatie per proces en een Nextcloud-app
-  (`richdocuments`) met releases voor elke Nextcloud van 31 t/m 35. Euro-Office
-  is alleen beter in Microsoft OOXML. Het was gekozen om Nextcloud GmbH
-  tegemoet te komen, en dat weegt daar niet meer tegenop. Robert stelde
-  Collabora voor; Ruben ging op 28 december akkoord.
+- **Collabora Online.** De redenen die we hebben nagegaan: het image draait
+  zonder root en zonder capabilities onder PSS restricted (gemeten: als 1001,
+  `drop: [ALL]`, isolatie per document via Landlock); elk document draait in
+  een eigen kit-proces; welke hosts de server vertrouwt, staat in de alias
+  groups in plaats van in een gedeelde sleutel; Collabora levert zelf een
+  Helm-chart (de probes komen daaruit, `upstream-hash-by` staat er als
+  voorbeeld in); en
+  `richdocuments` heeft releases voor elke Nextcloud van 31 t/m 35. De
+  afweging: Microsoft OOXML-bestanden komen minder getrouw door dan in een
+  editor die op OOXML gebouwd is. Robert stelde Collabora voor; Ruben ging op
+  28 december akkoord.
 - **CODE, gedeeld voor demo's.** CODE is de gratis editie van Collabora Online
   en genoeg voor demo-werkplekken zonder klantdata. Eén server voor alle demo's
   kost één keer geheugen in plaats van één keer per demo. Klant-tenants krijgen
@@ -197,53 +345,195 @@ Daarom nooit voor een klant-tenant.
   hem mogen gebruiken (alias groups), en elke Nextcloud beperkt welke adressen
   zijn WOPI-endpoints mogen aanroepen (`wopi_allowlist`). Zo staat er niets
   geheims in git of in een Secret dat tussen tenants gedeeld wordt.
+- **Alias groups zonder regex-escapes.** Gemeten: coolwsd escapet de punten
+  van een gewone host zelf en vergelijkt letterlijk; een alias die al `\.`
+  bevat, leest hij niet meer als host en poort, en die matcht dan nooit.
+- **De allowlist uit een annotatie op de cluster-Secret.** Een clusteradres
+  hoort niet in deze publieke repo (Robert, #229). Een annotatie op de
+  cluster-Secret is een plek die het platform één keer per cluster zet, die
+  Argo zelf kan lezen, en die dicht faalt als hij ontbreekt. Alleen
+  `nextcloud-tenant-document-server` krijgt de matrix: de allowlist heeft één
+  consument, de ConfigMap. Dezelfde matrix in `nextcloud-tenants` zou de
+  waarde direct in de pod-spec kunnen zetten (dan rolt Nextcloud vanzelf bij
+  een wijziging), maar dan hangen alle ruim honderd tenant-Applications aan
+  het label van één Secret: zonder dat label verdwijnen ze allemaal.
+- **Env uit een optionele ConfigMap, en een vaste herstart.** Een verplichte
+  ConfigMap zou Nextcloud niet laten starten zolang de allowlist ontbreekt;
+  dat raakt de hele tenant voor een bijzaak. Een gemounte ConfigMap helpt
+  niet, omdat de hook alleen bij de start draait. Optioneel plus een
+  gedocumenteerde herstart houdt Nextcloud in de lucht en laat de hook luid
+  falen zolang het niet klopt.
+- **Het publieke WOPI-pad dicht, met een Service zonder pods.** De vraag of
+  `X-Forwarded-For` de allowlist kan omzeilen hangt af van instellingen van
+  ingress-nginx die niet in deze repo staan. Dichtzetten maakt het antwoord
+  overbodig. Een Service zonder pods vraagt geen snippet-annotaties (die staan
+  in recente versies van ingress-nginx standaard uit) en geen extra pod, zoals
+  de nginx-deny van de Collabora-chart.
+- **Recreate in plaats van RollingUpdate.** Met `maxSurge: 1` komt de nieuwe pod
+  in de hash-ring van `upstream-hash-by` terwijl de oude nog documenten open
+  heeft; dan bewerken twee coolwsd's hetzelfde bestand. Een korte pauze is
+  beter dan dat.
+- **Probes op `/`.** Dat gebruikt de Helm-chart van Collabora zelf. `/livez` en
+  `/readyz` bestaan ook, maar wat ze verschillend doen, hebben we niet gemeten.
+- **De values van de demo-server in de chartmap.** Een nieuwe demo-tenant gaat
+  dan met dezelfde promotie live als zijn regel in `wopiHosts`, zonder
+  handmatige bootstrap-sync. Een PR blijft het `platform`, net als in `argo/`.
 - **App-config via de install-hook.** `richdocuments` leest zijn instellingen
   uit de app-config, niet uit `config.php`, en het platform heeft nog geen
   mechanisme voor app-config per tenant. De hook draait al bij elke start, is
-  idempotent via zijn state-bestand en heeft fixture-tests; vier extra waarden
-  daarin is de kleinste wijziging die te reviewen is.
-- **De allowlist vult het platform in.** Het pod-netwerk is een eigenschap van
-  het cluster, niet van een tenant, en staat nergens in deze repo. Wie het raadt,
-  zet Nextcloud open of dicht zonder het te weten. Daarom een lege waarde die
-  weigert te renderen tot iemand met toegang tot het cluster hem invult, zoals
-  `apiServer.cidrs` bij de nachtelijke herbouw.
-
-## Een bestaande tenant
-
-`trusted_domains` schrijft Nextcloud alleen bij de eerste installatie. Zet je
-de server aan op een tenant die al draait, voeg dan het interne adres één keer
-toe:
-
-```bash
-kubectl -n <tenant> exec deploy/nextcloud -c nextcloud -- \
-  php occ config:system:set trusted_domains 9 --value=nextcloud.<tenant>.svc.cluster.local
-```
-
-Controleer daarna de koppeling. `activate-config` zonder opties zet
-`wopi_callback_url` terug op automatisch, dus geef hem mee:
-
-```bash
-kubectl -n <tenant> exec deploy/nextcloud -c nextcloud -- php occ richdocuments:activate-config \
-  --callback-url=http://nextcloud.<tenant>.svc.cluster.local:8080
-```
+  idempotent via zijn state-bestand en heeft fixture-tests. Daarom zet hij ook
+  het interne trusted domain (de chart schrijft trusted domains alleen bij de
+  eerste installatie) en ruimt hij op als Office uitgaat.
+- **Een eigen host verplicht op een eigen domein.** `office.<klantdomein>` vraagt
+  een DNS-record en een CAA-record voor Let's Encrypt bij de klant. Een
+  expliciete `host` maakt dat een bewuste keuze in plaats van een afgeleide.
 
 ## Uitzetten
 
-`enabled: false` haalt de Application weg, maar door
-`preserveResourcesOnDeletion: true` blijven de Deployment, de Service, de
-Ingress en de ConfigMap staan. Opruimen doet een mens:
+Zet `enabled: false` (of haal de component weg). Bij de volgende start van
+Nextcloud ziet de hook dat de Office-env weg is terwijl de vorige state hem
+had, en dan:
+
+- verwijdert hij de vijf sleutels uit de app-config van `richdocuments`;
+- haalt hij `nextcloud.<namespace>.svc.cluster.local` uit `trusted_domains`;
+- zet hij `richdocuments` uit als die ook uit `apps.enabled` is gehaald. Staat
+  hij er nog in, dan blijft de app aan zonder server, met een WARNING in de
+  log en een waarschuwing van de validator.
+
+Haal dus ook `richdocuments` uit `apps.enabled`, en bij `shared` de regel uit
+`wopiHosts`. Lukt een stap niet, dan wordt de state niet geschreven en
+probeert de volgende start het opnieuw.
+
+De Application verdwijnt, maar door `preserveResourcesOnDeletion: true`
+blijven de Deployment, de Services, de Ingresses en de ConfigMap staan.
+Opruimen doet een mens:
 
 ```bash
 kubectl -n <tenant> delete deployment,service,ingress collabora
+kubectl -n <tenant> delete ingress,service richdocuments-wopi-deny
 kubectl -n <tenant> delete configmap richdocuments-wopi
 ```
 
-Haal ook `richdocuments` uit `apps.enabled`, en bij `shared` de regel uit
-`wopiHosts`.
+## Gemeten
+
+Op 28 december 2026, op een laptop: Docker 29.1.3, kernel
+6.6.87.2-microsoft-standard-WSL2, met de Docker-default voor seccomp (die lijkt
+op `RuntimeDefault` van containerd, maar is niet dezelfde). Niet op een
+cluster-node.
+
+**Image.** `docker.io/collabora/code:26.04.7.1.1@sha256:4bd55e0ce1d019bd491c661136c69eac51d8e2d0b273ce3d3da33f54f2fc798d`
+(manifest list, amd64 en arm64). Entrypoint
+`/usr/bin/coolwsd --use-env-vars --o:sys_template_path=… --o:stop_on_config_change=true`,
+`USER 1001`. Gestart zoals de chart, zonder alias groups:
+
+```bash
+docker run -d --name nb227-cool-empty -p 19980:9980 --user 1001 --cap-drop ALL \
+  --security-opt no-new-privileges -e server_name=office.example.org \
+  docker.io/collabora/code:26.04.7.1.1@sha256:4bd55e0c… \
+  --o:ssl.enable=false --o:ssl.termination=true --o:admin_console.enable=false \
+  '--o:storage.wopi.alias_groups[@mode]=groups'
+```
+
+**Mode `groups` zonder groepen.** coolwsd logt bij de start:
+
+```text
+WRN  alias_groups mode is 'groups' but no <group> is defined; all WOPI hosts will be denied. Define at least one group, or use mode='first'.
+```
+
+Een document openen over de websocket (`/cool/<WOPISrc>/ws`, daarna
+`load url=…`) met een willekeurige WOPISrc (`http://wopihost:18080/wopi/files/1`)
+geeft `error: cmd=internal kind=unauthorized` en sluit met 1008; de log zegt
+`No authorized hosts found matching the target host [wopihost] in config`, en
+de nep-WOPI-host kreeg geen enkel verzoek. `cool.html` met dezelfde WOPISrc
+geeft wel 200 (de pagina), maar haalt niets op. `coolwsd.xml` in het image
+heeft onder `storage.wopi` geen `<host>`-entries, dus er is geen default om op
+terug te vallen.
+
+**Controle met een alias group, en hoe de host matcht.** Tweede container in
+een Docker-netwerk met een nep-WOPI-host (PHP, beantwoordt CheckFileInfo) onder
+de namen `wopi.host`, `wopihost`, `cloud.example.org`, `cloudxexample.org`,
+`other.example.org` en `otherxexample.org`, en
+`aliasgroup1=http://wopi.host:18080,http://cloud\.example\.org:18080,http://other.example.org:18080`.
+coolwsd logt:
+
+```text
+Adding trusted WOPI host: [wopi\.host] on port 18080
+Adding trusted WOPI host: [http://cloud\.example\.org:18080] on any port
+Adding trusted WOPI host: [other\.example\.org] on port 18080
+```
+
+| WOPISrc-host | Uitkomst |
+|---|---|
+| `wopi.host` | geopend; de nep-host kreeg `GET /wopi/files/1` en `/contents` |
+| `wopihost` | geweigerd (punt is geen wildcard) |
+| `other.example.org` (alias zonder escapes) | geopend |
+| `otherxexample.org` | geweigerd |
+| `cloud.example.org` (alias met `\.`) | geweigerd: de hele tekst met schema werd de host |
+| `cloudxexample.org` | geweigerd |
+
+Dus: coolwsd escapet de punten van een gewone host en alias zelf en vergelijkt
+letterlijk, met de poort als die er staat. Een alias die al `\.` bevat, matcht
+niet meer. De chart escapet daarom niets.
+
+**`net.lok_allow`.** In `/etc/coolwsd/coolwsd.xml` is `<lok_allow>` aanwezig en
+leeg (alleen een voorbeeld in commentaar). De beschrijving in die file: "If
+this section is present but no host ends up allowed, every other host is
+denied"; de hosts van de alias groups en hun aliassen worden toegevoegd, en de
+host waar een document vandaan komt. Bij de start logt coolwsd per alias group
+`Adding trusted LOK_ALLOW host: [wopi.host]` en `Adding trusted LOK_ALLOW
+alias: [...]`; zonder alias groups geen enkele. Er staan geen privé-ranges in.
+Niet gemeten met een echt document met `=WEBSERVICE()`.
+
+**Probes.** Op de draaiende container: `/` geeft 200 `OK`, `/livez` en `/readyz`
+geven 200 `ok`, `/hosting/discovery` 200. De Helm-chart van Collabora
+(`kubernetes/helm/collabora-online/values.yaml`) gebruikt `/` voor alle drie de
+probes. Het image zelf heeft als healthcheck `coolwsd --probe`.
+
+**Isolatie.** Onder deze securityContext logt coolwsd:
+
+```text
+ERR  enterMountingNS, CLONE_NEWUSER unshare failed (EPERM: Operation not permitted)
+ERR  creating usernamespace for mount user failed. Jails will be built by the coolforkit-caps helper instead, which starts only when it holds CAP_CHOWN, CAP_FOWNER and CAP_SYS_CHROOT …
+INF  Landlock available as a fallback jail: true
+WRN  The coolforkit-caps helper did not start. The next attempt uses a landlock jail.
+INF  Using template [/opt/collaboraoffice] as install subpath directly, without chroot jail setup.
+INF  Landlock jail successfully created.
+```
+
+Met een seccomp-profiel dat daarnaast `landlock_*` weigert (ENOSYS), dus een
+kernel zonder Landlock nabootst:
+
+```text
+INF  Landlock available as a fallback jail: false
+ERR  Failed to spawn '/usr/bin/coolforkit-caps' (EPERM: Operation not permitted)
+FTL  Forced Exit with code: 70
+```
+
+De container stopte met exit code 70.
+
+**richdocuments 12.0.4.** In `lib/Middleware/WOPIMiddleware.php`:
+`isWOPIAllowed()` geeft `true` als `wopi_allowlist` de lege string is. Een lege
+allowlist laat dus iedereen toe; daarom weigert de hook een lege of
+onvolledige allowlist voor hij iets schrijft. Entries splitst hij op witruimte,
+`,`, `;` en `|` en toetst hij met `IpUtils::checkIp` op het remote address. De
+WOPI-routes zijn `wopi/files/{fileId}`, `wopi/settings` en
+`wopi/template/{fileId}` onder `/apps/richdocuments/` (`FrontpageRoute` in
+`lib/Controller/WopiController.php`).
+
+Alles is na afloop opgeruimd: containers en image op naam en ID verwijderd.
 
 ## Bekend en open
 
 - Niet op een cluster getest: Landlock op de nodes, de websockets door
-  ingress-nginx, `frame-ancestors` met het interne terugbeladres.
+  ingress-nginx, `frame-ancestors` met het interne terugbeladres, en de
+  WOPI-Ingress naast de Nextcloud-Ingress.
+- De matrix met de `clusters`-generator draait niet in de suite (die
+  modelleert hem met Helm); controleer hem één keer met
+  `argocd appset generate` na de merge.
 - De DNS-record voor de office-host komt van external-dns via de Ingress,
-  zoals bij elke tenant-host. Niet gecontroleerd.
+  zoals bij elke tenant-host. Niet gecontroleerd. Voor een eigen domein van de
+  klant: DNS en CAA bij de klant.
+- Wisselt een tenant van namespace terwijl Office aan staat, dan blijft het
+  oude interne trusted domain staan; de hook ruimt alleen op bij uitzetten.
+- `trusted_proxies` in `values/common.yaml` noemt pod-netwerken van voor deze
+  PR; dat is een aparte opruiming.
