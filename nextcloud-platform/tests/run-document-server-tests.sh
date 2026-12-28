@@ -211,7 +211,7 @@ expect_fail 'geen vaste versie met digest' "${ON[@]}" --set documentServer.image
 expect_fail 'geen vaste versie met digest' "${ON[@]}" --set documentServer.image.tag=26.04.7.1.1
 finish
 
-start "chart: wopiAllowlist leeg, te breed, met witruimte, octet > 255 of geen CIDR rendert niet"
+start "chart: wopiAllowlist leeg, te breed, met witruimte, octet > 255, voorloopnul of geen CIDR rendert niet"
 ON_NOCIDR=("${BASE[@]}" "${HOST[@]}" "${NCHOST[@]}" "${WOPI[@]}")
 expect_fail 'wopiAllowlist.cidrs is leeg' "${ON_NOCIDR[@]}"
 expect_fail 'wopiAllowlist.cidrs is leeg' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=[]'
@@ -219,8 +219,11 @@ expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json
 expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["203.0.113.0/1"]'
 expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["203.0.113.0/7"]'
 expect_fail 'een adres dat met 0 begint' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["0.0.0.1/8"]'
-expect_fail 'een octet is groter dan 255' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["999.1.1.1/8"]'
-expect_fail 'een octet is groter dan 255' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["192.0.2.256/24"]'
+for bad in 999.1.1.1/8 192.0.2.256/24 010.0.0.0/8 00.0.0.0/8 192.0.2.01/32 192.0.002.0/24 192.0.2.0/024 192.0.2.0/08; do
+    expect_fail 'zonder voorloopnul in een octet of de prefix' "${ON_NOCIDR[@]}" --set-json "wopiAllowlist.cidrs=[\"$bad\"]"
+done
+check "203.0.113.255/32, 198.51.100.0/8 en 192.0.2.10/24 renderen" helm template t "$CHART" -n officeeu-prod "${ON_NOCIDR[@]}" \
+    --set-json 'wopiAllowlist.cidrs=["203.0.113.255/32","198.51.100.0/8","192.0.2.10/24"]' >/dev/null 2>&1
 expect_fail 'verwacht een IPv4-CIDR zonder witruimte' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["192.0.2.0"]'
 expect_fail 'verwacht een IPv4-CIDR zonder witruimte' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=[" 192.0.2.0/24"]'
 expect_fail 'verwacht een IPv4-CIDR zonder witruimte' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["192.0.2.0/24",""]'
@@ -369,6 +372,69 @@ rc=$?
 set -e
 check "witruimte na de komma: exit niet 0" test "$rc" -ne 0
 check "witruimte na de komma: melding" grep -qF 'zonder witruimte' <<<"$err"
+finish
+
+# Een top-level sleutel in een tenantbestand is een param in de matrix. Argo
+# voegt de params samen met mergo (WithOverride, diep): eerst die van het
+# tweede kind (het tenantbestand), dan die van het eerste (clusters)
+# eroverheen. De cluster wint dus, maar alleen voor sleutels die de Secret
+# heeft: ontbreekt de annotatie, dan vult een top-level `metadata` in het
+# tenantbestand hem aan. Hier nagebootst met yq `*`, dat net zo diep
+# samenvoegt en de rechterkant laat winnen. De echte validate-values.sh moet
+# zo'n tenantbestand weigeren.
+VV_DIR="$WORK/gereserveerd-vloot"
+mkdir -p "$VV_DIR"
+refuses_tenant() { # <tenantbestand> <deelstring>: precies één fout, met <deelstring>
+    local out rc
+    set +e
+    out="$(VALIDATE_TENANT_DIR="$VV_DIR" bash "$VALIDATOR" "$1" 2>&1)"
+    rc=$?
+    set -e
+    out="$(printf '%s' "$out" | sed 's/\x1b\[[0-9;]*m//g')"
+    [ "$rc" -ne 0 ] && grep -qF -- "$2" <<<"$out" && grep -qx 'Errors: 1' <<<"$out"
+}
+BASELINE="$SCRIPT_DIR/cases/tenant-baseline-geen-frontend.yaml"
+
+start "botsing: een top-level metadata in het tenantbestand vult een ontbrekende annotatie aan, en de validator weigert het"
+{ pad_tenant "$WORK/min.yaml"; printf 'metadata:\n  annotations:\n    nextcloud.platform/pod-cidrs: "203.0.113.0/24"\n'; } >"$WORK/botsing-tenant.yaml"
+printf 'metadata:\n  labels:\n    nextcloud.platform/document-server: "true"\nname: in-cluster\nserver: https://kubernetes.default.svc\n' >"$WORK/botsing-cluster.yaml"
+# shellcheck disable=SC2016 # $p is een yq-variabele
+yq eval-all '. as $p ireduce ({}; . * $p)' "$WORK/botsing-tenant.yaml" "$WORK/botsing-cluster.yaml" >"$WORK/botsing-params.yaml"
+c="$WORK/appset-chart"
+rm -rf "$c" && mkdir -p "$c/templates"
+printf 'apiVersion: v2\nname: appset-values\nversion: 0.0.0\n' >"$c/Chart.yaml"
+{ printf '{{- with .Values }}\n'; yq -r '.spec.template.spec.source.helm.values' "$APPSET_DS"; printf '{{- end }}\n'; } >"$c/templates/values.yaml"
+helm template a "$c" -f "$WORK/botsing-params.yaml" --show-only templates/values.yaml | sed '1,/^# Source:/d' >"$WORK/botsing-values.yaml"
+check "model: zonder annotatie op de Secret komt het adres uit het tenantbestand" test \
+    "$(yq -o=json -I=0 '.wopiAllowlist.cidrs' "$WORK/botsing-values.yaml")" = '["203.0.113.0/24"]'
+check "matrix: clusters is het eerste kind, het tenantbestand het tweede" test \
+    "$(yq -o=json -I=0 '[.spec.generators[0].matrix.generators[] | keys | .[0]]' "$APPSET_DS")" = '["clusters","git"]'
+{ cat "$BASELINE"; printf 'metadata:\n  annotations:\n    nextcloud.platform/pod-cidrs: "203.0.113.0/24"\n'; } >"$WORK/botsing-fixture.yaml"
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "validate-values.sh weigert top-level metadata.annotations" \
+    refuses_tenant "$WORK/botsing-fixture.yaml" 'sleutel `metadata` op het hoogste niveau is niet toegestaan'
+finish
+
+start "botsing: elke param van de clusters-generator en de lijst is als top-level sleutel geweigerd"
+for key in metadata name nameNormalized server project values demoTenant reason path allowlist; do
+    { cat "$BASELINE"; printf '%s: x\n' "$key"; } >"$WORK/gereserveerd.yaml"
+    check "weigert $key" refuses_tenant "$WORK/gereserveerd.yaml" "sleutel \`$key\` op het hoogste niveau is niet toegestaan"
+done
+# Ook verstopt: via een merge key, in een tweede document of in een lijst
+# (de git-generator maakt van elk element een param-set).
+{ cat "$BASELINE"; printf 'x-anker: &a\n  metadata:\n    annotations: {}\n<<: *a\n'; } >"$WORK/verstopt-merge.yaml"
+{ cat "$BASELINE"; printf -- '---\nmetadata:\n  annotations: {}\n'; } >"$WORK/verstopt-document.yaml"
+printf -- '- metadata:\n    annotations: {}\n' >"$WORK/verstopt-lijst.yaml"
+for v in merge document lijst; do
+    out="$(VALIDATE_TENANT_DIR="$VV_DIR" bash "$VALIDATOR" "$WORK/verstopt-$v.yaml" 2>&1 || true)"
+    # shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+    check "weigert metadata via $v" grep -qF 'sleutel `metadata` op het hoogste niveau is niet toegestaan' <<<"$out"
+done
+set +e
+out="$(VALIDATE_TENANT_DIR="$VV_DIR" bash "$VALIDATOR" "$BASELINE" 2>&1)"
+rc=$?
+set -e
+check "een tenantbestand met alleen tenant: komt erdoor" test "$rc" -eq 0
 finish
 
 start "appset document server: minimaal blok, afgeleide host en eigen alias group"
