@@ -83,7 +83,7 @@ finish() {
 
 ON=(--set demoRebuild.enabled=true --set tenant.name=zuiddrecht-prod
     --set demoRebuild.confirmWipe=zuiddrecht-prod --set demoAllowlist.tenant=zuiddrecht-prod
-    --set 'apiServer.cidrs={10.250.0.1/32,100.64.0.1/32}')
+    --set 'apiServer.cidrs={192.0.2.1/32,198.51.100.1/32}')
 
 start "chart: uit rendert niets"
 out="$(helm template t "$CHART" -n zuiddrecht-prod)"
@@ -115,7 +115,7 @@ check "NetworkPolicy alleen Egress" test "$(yq -N -o=json -I=0 'select(.kind == 
 yq 'select(.kind == "NetworkPolicy")' "$WORK/on.yaml" >"$WORK/np.yaml"
 check "elke egress-regel heeft een to" test "$(yq '[.spec.egress[] | select(has("to") | not)] | length' "$WORK/np.yaml")" = "0"
 check "443/6443 alleen naar de API-server-adressen" test \
-    "$(yq -o=json -I=0 '[.spec.egress[] | select(.ports[0].port == 443) | .to[].ipBlock.cidr]' "$WORK/np.yaml")" = '["10.250.0.1/32","100.64.0.1/32"]'
+    "$(yq -o=json -I=0 '[.spec.egress[] | select(.ports[0].port == 443) | .to[].ipBlock.cidr]' "$WORK/np.yaml")" = '["192.0.2.1/32","198.51.100.1/32"]'
 check "geen andere bestemming dan DNS en die adressen" test "$(yq '.spec.egress | length' "$WORK/np.yaml")" = "2"
 check "DNS alleen op 53" test "$(yq -o=json -I=0 '.spec.egress[0].ports | map(.port) | unique' "$WORK/np.yaml")" = '[53]'
 check "DEMO_ALLOWLISTED in de Job" test \
@@ -174,11 +174,22 @@ check "niet op de lijst van demo-tenants" not helm template t "$CHART" -n zuiddr
 check "lijstwaarde leeg" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set demoAllowlist.tenant= >/dev/null 2>&1
 check "geen API-server-adressen" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set apiServer.cidrs=null >/dev/null 2>&1
 check "API-server 0.0.0.0/0" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={0.0.0.0/0}' >/dev/null 2>&1
-check "API-server /0" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={10.0.0.1/0}' >/dev/null 2>&1
+check "API-server /0" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={192.0.2.1/0}' >/dev/null 2>&1
 check "API-server geen CIDR" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={api.example.org}' >/dev/null 2>&1
-check "API-server breed prefix /8" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={10.0.0.0/8}' >/dev/null 2>&1
+check "API-server breed prefix /8" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={192.0.0.0/8}' >/dev/null 2>&1
 check "API-server /1" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={128.0.0.0/1}' >/dev/null 2>&1
+check "API-server 0.0.0.0/32" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={0.0.0.0/32}' >/dev/null 2>&1
 check "zonder digest" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set image.digest= >/dev/null 2>&1
+finish
+
+start "chart: elk octet van een API-server-adres ligt tussen 0 en 255"
+for bad in 999.1.1.1/32 192.0.2.256/32 256.0.0.1/32 198.51.300.1/32; do
+    check "weigert $bad" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set "apiServer.cidrs={$bad}" >/dev/null 2>&1
+    check "$bad: de melding noemt het octet" grep -q 'geen octet (0 tot en met 255)' \
+        <(helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set "apiServer.cidrs={$bad}" 2>&1 || true)
+done
+check "203.0.113.255/32 en 192.0.2.0/32 renderen" helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" \
+    --set 'apiServer.cidrs={203.0.113.255/32,192.0.2.0/32}' >/dev/null 2>&1
 finish
 
 start "chart: de doelnamen kloppen met de gerenderde tenant (nextcloud 8.9.0)"
@@ -205,9 +216,15 @@ render_appset_values() { # <tenantbestand> -> values op stdout
 
 start "appset: volledig blok"
 # demoTenant is de param uit de lijst van demo-tenants (eerste generator van
-# de matrix); hier staat hij naast het tenantbestand, zoals Argo ze samenvoegt.
+# de binnenste matrix) en metadata die van de clusters-generator; hier staan ze
+# naast het tenantbestand, zoals Argo ze samenvoegt.
 cat >"$WORK/t1.yaml" <<'EOF'
 demoTenant: zuiddrecht-prod
+metadata:
+  labels:
+    nextcloud.platform/demo-rebuild: "true"
+  annotations:
+    nextcloud.platform/apiserver-cidrs: "203.0.113.1/32, 198.51.100.7/32"
 tenant:
   name: zuiddrecht-prod
   environment: prod
@@ -221,12 +238,42 @@ render_appset_values "$WORK/t1.yaml" >"$WORK/v1.yaml"
 check "tenant.name" test "$(yq .tenant.name "$WORK/v1.yaml")" = "zuiddrecht-prod"
 check "confirmWipe" test "$(yq .demoRebuild.confirmWipe "$WORK/v1.yaml")" = "zuiddrecht-prod"
 check "lijstnaam komt door" test "$(yq .demoAllowlist.tenant "$WORK/v1.yaml")" = "zuiddrecht-prod"
-printf 'apiServer:\n  cidrs: ["10.250.0.1/32"]\n' >"$WORK/cluster.yaml"
 check "schedule" test "$(yq .demoRebuild.schedule "$WORK/v1.yaml")" = "15 2 * * *"
-helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/v1.yaml" -f "$WORK/cluster.yaml" >"$WORK/v1.manifests.yaml"
+check "annotatie wordt apiServer.cidrs (spaties eruit)" test "$(yq -o=json -I=0 .apiServer.cidrs "$WORK/v1.yaml")" = '["203.0.113.1/32","198.51.100.7/32"]'
+helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/v1.yaml" >"$WORK/v1.manifests.yaml"
 check "chart rendert met deze values" kubeconform -strict "$WORK/v1.manifests.yaml" >/dev/null
 check "schema komt door" test "$(yq -N 'select(.kind == "CronJob") | .spec.schedule' "$WORK/v1.manifests.yaml")" = "15 2 * * *"
 check "deadline volgt de minuut" test "$(yq -N 'select(.kind == "CronJob") | .spec.jobTemplate.spec.activeDeadlineSeconds' "$WORK/v1.manifests.yaml")" = "6240"
+yq 'select(.kind == "NetworkPolicy")' "$WORK/v1.manifests.yaml" >"$WORK/v1.np.yaml"
+check "de adressen uit de annotatie staan in de NetworkPolicy" test \
+    "$(yq -o=json -I=0 '[.spec.egress[] | select(.ports[0].port == 443) | .to[].ipBlock.cidr]' "$WORK/v1.np.yaml")" = '["203.0.113.1/32","198.51.100.7/32"]'
+finish
+
+start "appset: zonder annotatie op de cluster-Secret wordt apiServer.cidrs [] en rendert de chart niet"
+# Drie vormen: metadata zonder annotations (Argo laat de sleutel dan weg),
+# een andere annotatie, en een lege annotatie.
+base_t() { printf 'demoTenant: zuiddrecht-prod\ntenant:\n  name: zuiddrecht-prod\n  environment: prod\n  components:\n    demoRebuild:\n      enabled: true\n      confirmWipe: zuiddrecht-prod\n'; }
+{ base_t; printf 'metadata:\n  labels:\n    nextcloud.platform/demo-rebuild: "true"\n'; } >"$WORK/na1.yaml"
+{ base_t; printf 'metadata:\n  annotations:\n    nextcloud.platform/pod-cidrs: "192.0.2.0/24"\n'; } >"$WORK/na2.yaml"
+{ base_t; printf 'metadata:\n  annotations:\n    nextcloud.platform/apiserver-cidrs: ""\n'; } >"$WORK/na3.yaml"
+for n in na1 na2 na3; do
+    render_appset_values "$WORK/$n.yaml" >"$WORK/$n.values.yaml"
+    check "$n: apiServer.cidrs is []" test "$(yq -o=json -I=0 .apiServer.cidrs "$WORK/$n.values.yaml")" = '[]'
+    check "$n: de chart weigert" not helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/$n.values.yaml" >/dev/null 2>&1
+    check "$n: de melding noemt de annotatie" grep -q 'nextcloud.platform/apiserver-cidrs' \
+        <(helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/$n.values.yaml" 2>&1 || true)
+done
+# shellcheck disable=SC2016 # het patroon zoekt een letterlijke $ann
+check "de annotatiesleutel in het values-blok is die uit de docs" grep -qF '(index $ann "nextcloud.platform/apiserver-cidrs")' "$APPSET"
+check "de docs noemen dezelfde sleutel" grep -qF 'nextcloud.platform/apiserver-cidrs' "$REPO_ROOT/docs/DEMO-REBUILD.md"
+finish
+
+start "appset: een annotatie met een breed prefix of een komma te veel rendert niet"
+for bad in "192.0.2.0/24" "192.0.2.1/32," "192.0.2.1/32;198.51.100.1/32"; do
+    { base_t; printf 'metadata:\n  annotations:\n    nextcloud.platform/apiserver-cidrs: "%s"\n' "$bad"; } >"$WORK/nb.yaml"
+    render_appset_values "$WORK/nb.yaml" >"$WORK/nb.values.yaml"
+    check "weigert '$bad'" not helm template t "$CHART" -n zuiddrecht-prod -f "$WORK/nb.values.yaml" >/dev/null 2>&1
+done
 finish
 
 start "appset: minimaal blok krijgt het default-schema"
@@ -265,12 +312,21 @@ check "confirmWipe is de letterlijke string" test "$(yq -o=json -I=0 '.demoRebui
 check "geen ongeëscapete \$dr-scalar in het blok" not grep -nE '\{\{[^}]*\$dr\.[a-zA-Z]+[^|}]*\}\}' "$APPSET"
 finish
 
-start "appset: matrix van de lijst van demo-tenants en het eigen tenantbestand"
-check "eerste generator leest de lijst" test "$(yq '.spec.generators[0].matrix.generators[0].git.files[0].path' "$APPSET")" = "nextcloud-platform/values/demo-rebuild-tenants.yaml"
-check "pathParamPrefix op de lijst" test "$(yq '.spec.generators[0].matrix.generators[0].git.pathParamPrefix' "$APPSET")" = "allowlist"
+start "appset: matrix van de lijst van demo-tenants en het eigen tenantbestand, met de cluster-Secret"
+INNER='.spec.generators[0].matrix.generators[0].matrix.generators'
+check "eerste generator leest de lijst" test "$(yq "${INNER}[0].git.files[0].path" "$APPSET")" = "nextcloud-platform/values/demo-rebuild-tenants.yaml"
+check "pathParamPrefix op de lijst" test "$(yq "${INNER}[0].git.pathParamPrefix" "$APPSET")" = "allowlist"
 check "tweede generator leest alleen het bestand van die tenant" test \
-    "$(yq '.spec.generators[0].matrix.generators[1].git.files[0].path' "$APPSET")" = "nextcloud-platform/values/tenants/tenant-{{ .demoTenant }}.yaml"
-check "beide van release" test "$(yq '[.spec.generators[0].matrix.generators[].git.revision] | unique | join(",")' "$APPSET")" = "release"
+    "$(yq "${INNER}[1].git.files[0].path" "$APPSET")" = "nextcloud-platform/values/tenants/tenant-{{ .demoTenant }}.yaml"
+check "beide van release" test "$(yq "[${INNER}[].git.revision] | unique | join(\",\")" "$APPSET")" = "release"
+check "binnenste matrix heeft precies twee generators" test "$(yq "$INNER | length" "$APPSET")" = "2"
+# Als tweede kind: Argo vult de templates van het tweede kind in met de params
+# van het eerste. Stond de clusters-generator eerst, dan kreeg het pad
+# tenant-{{ .demoTenant }}.yaml de params van de cluster.
+check "buitenste matrix: binnenste matrix eerst, clusters als tweede" test \
+    "$(yq -o=json -I=0 '[.spec.generators[0].matrix.generators[] | keys | .[0]]' "$APPSET")" = '["matrix","clusters"]'
+check "clusters-generator kiest op het label nextcloud.platform/demo-rebuild" test \
+    "$(yq -o=json -I=0 '.spec.generators[0].matrix.generators[1].clusters.selector' "$APPSET")" = '{"matchLabels":{"nextcloud.platform/demo-rebuild":"true"}}'
 check "precies één generator (geen tweede weg erlangs)" test "$(yq '.spec.generators | length' "$APPSET")" = "1"
 check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0].key' "$APPSET")" = "tenant.components.demoRebuild.enabled"
 check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET")" = '["true"]'
@@ -310,7 +366,83 @@ finish
 start "model van de matrix: aangezet maar niet op de lijst levert niets (een tenantbestand alleen zet het niet aan)"
 check "klant-prod niet" not grep -qx klant-prod <(generated "$GL/list.yaml" "$GL/tenants")
 check "en de chart rendert het ook niet" not helm template t "$CHART" -n klant-prod --set demoRebuild.enabled=true \
-    --set tenant.name=klant-prod --set demoRebuild.confirmWipe=klant-prod --set 'apiServer.cidrs={10.250.0.1/32}' >/dev/null 2>&1
+    --set tenant.name=klant-prod --set demoRebuild.confirmWipe=klant-prod --set 'apiServer.cidrs={192.0.2.1/32}' >/dev/null 2>&1
+finish
+
+# De echte validate-values.sh op een lijst: een kopie van het script in een
+# eigen boom (REPO_ROOT is de map boven scripts/), met de lijst als
+# values/demo-rebuild-tenants.yaml en een geldig tenantbestand zonder het blok.
+# Zo draait de functie validate_demo_rebuild_allowlist zelf, niet een
+# nagebouwde regex.
+VV="$WORK/vv"
+mkdir -p "$VV/scripts" "$VV/values/tenants"
+cp "$REPO_ROOT/nextcloud-platform/scripts/validate-values.sh" "$VV/scripts/"
+cp "$REPO_ROOT/nextcloud-platform/values/common.yaml" "$VV/values/"
+cp -r "$REPO_ROOT/nextcloud-platform/values/env" "$VV/values/"
+cp -r "$REPO_ROOT/nextcloud-platform/policy" "$VV/"
+cp "$SCRIPT_DIR/cases/tenant-baseline-geen-frontend.yaml" "$VV/values/tenants/tenant-baseline.yaml"
+allowlist_validator() { # <lijst> -> uitvoer zonder kleuren in $WORK/vv.out, exitstatus van de validator
+    cp "$1" "$VV/values/demo-rebuild-tenants.yaml"
+    local rc=0
+    bash "$VV/scripts/validate-values.sh" "$VV/values/tenants/tenant-baseline.yaml" >"$WORK/vv.out" 2>&1 || rc=$?
+    sed -i 's/\x1b\[[0-9;]*m//g' "$WORK/vv.out"
+    return $rc
+}
+run_allowlist_validator() { allowlist_validator "$1" && grep -qx 'Errors: 0' "$WORK/vv.out"; }
+# Weigert de lijst met precies één fout (log_error telt; niets telt dubbel) en
+# een melding met <deelstring>.
+refuses_allowlist() { # <lijst> <deelstring>
+    if allowlist_validator "$1"; then return 1; fi
+    grep -qF -- "$2" "$WORK/vv.out" && grep -qx 'Errors: 1' "$WORK/vv.out"
+}
+AL="$WORK/allowlists"
+mkdir -p "$AL"
+printf -- '- demoTenant: demo-prod\n  reason: publieke demo\n' >"$AL/goed.yaml"
+printf -- '- reason: publieke demo\n' >"$AL/zonder-demotenant.yaml"
+printf -- '- demoTenant: null\n  reason: publieke demo\n' >"$AL/demotenant-null.yaml"
+printf -- '- demoTenant: ~\n  reason: publieke demo\n' >"$AL/demotenant-tilde.yaml"
+printf -- '- demoTenant: true\n  reason: publieke demo\n' >"$AL/demotenant-true.yaml"
+printf -- '- demoTenant: 42\n  reason: publieke demo\n' >"$AL/demotenant-getal.yaml"
+printf -- '- demoTenant: "*-prod"\n  reason: publieke demo\n' >"$AL/demotenant-glob.yaml"
+printf -- '- demoTenant: demo-prod\n' >"$AL/zonder-reason.yaml"
+printf -- '- demoTenant: demo-prod\n  reason: ""\n' >"$AL/reason-leeg.yaml"
+printf -- '- demoTenant: demo-prod\n  reason: "   "\n' >"$AL/reason-spaties.yaml"
+printf -- '- demoTenant: demo-prod\n  reason: 5\n' >"$AL/reason-getal.yaml"
+printf 'demoTenant: demo-prod\nreason: publieke demo\n' >"$AL/map.yaml"
+printf -- '- demo-prod\n' >"$AL/element-string.yaml"
+printf -- '- demoTenant: [demo-prod\n' >"$AL/ongeldige-yaml.yaml"
+printf -- '- demoTenant: demo-prod\n  reason: a\n- demoTenant: demo-prod\n  reason: b\n' >"$AL/dubbel.yaml"
+
+start "lijstvalidatie: een geldige lijst en een lege lijst"
+check "geldige lijst" run_allowlist_validator "$AL/goed.yaml"
+printf '[]\n' >"$AL/leeg.yaml"
+check "lege lijst []" run_allowlist_validator "$AL/leeg.yaml"
+finish
+
+start "lijstvalidatie: demoTenant ontbreekt, is null of geen tenantnaam"
+check "zonder demoTenant" refuses_allowlist "$AL/zonder-demotenant.yaml" 'demoTenant moet een tenantnaam zijn'
+check "demoTenant: null" refuses_allowlist "$AL/demotenant-null.yaml" 'niet: <ontbreekt> (!!null)'
+check "demoTenant: ~" refuses_allowlist "$AL/demotenant-tilde.yaml" 'niet: <ontbreekt> (!!null)'
+check "demoTenant: true" refuses_allowlist "$AL/demotenant-true.yaml" 'niet: true (!!bool)'
+check "demoTenant: 42" refuses_allowlist "$AL/demotenant-getal.yaml" 'niet: 42 (!!int)'
+check "demoTenant als glob" refuses_allowlist "$AL/demotenant-glob.yaml" 'niet: *-prod (!!str)'
+finish
+
+start "lijstvalidatie: reason ontbreekt of is leeg"
+check "zonder reason" refuses_allowlist "$AL/zonder-reason.yaml" 'reason ontbreekt of is leeg'
+check "reason leeg" refuses_allowlist "$AL/reason-leeg.yaml" 'reason ontbreekt of is leeg'
+check "reason alleen spaties" refuses_allowlist "$AL/reason-spaties.yaml" 'reason ontbreekt of is leeg'
+check "reason geen tekst" refuses_allowlist "$AL/reason-getal.yaml" 'reason ontbreekt of is leeg'
+finish
+
+start "lijstvalidatie: geen lijst, geen map per element, of geen geldige YAML"
+check "een map in plaats van een lijst" refuses_allowlist "$AL/map.yaml" 'moet een lijst zijn'
+check "een element dat geen map is" refuses_allowlist "$AL/element-string.yaml" 'moet een map zijn'
+check "ongeldige YAML" refuses_allowlist "$AL/ongeldige-yaml.yaml" 'geen geldige YAML'
+finish
+
+start "lijstvalidatie: een tenant staat dubbel"
+check "dubbel" refuses_allowlist "$AL/dubbel.yaml" 'staat dubbel op de lijst: demo-prod'
 finish
 
 start "vloot: de echte lijst"
@@ -319,8 +451,7 @@ check "zuiddrecht-prod staat erop" grep -qx zuiddrecht-prod <(yq '.[].demoTenant
 check "elk element heeft een tenantbestand" test -z "$(for t in $(yq '.[].demoTenant' "$REAL_LIST"); do [ -f "$REPO_ROOT/nextcloud-platform/values/tenants/tenant-$t.yaml" ] || echo "$t"; done)"
 check "elk element heeft een reden" test "$(yq '[.[] | select((.reason // "") == "")] | length' "$REAL_LIST")" = "0"
 check "alleen demoTenant en reason" test "$(yq '[.[] | keys | .[]] | unique | join(",")' "$REAL_LIST")" = "demoTenant,reason"
-check "elke demoTenant is een tenantnaam (geen glob)" test -z "$(yq '.[].demoTenant' "$REAL_LIST" | grep -vxE '[a-z][a-z0-9-]*')"
-check "geen dubbele demoTenant" test -z "$(yq '.[].demoTenant' "$REAL_LIST" | sort | uniq -d)"
+check "validate_demo_rebuild_allowlist keurt de echte lijst goed" run_allowlist_validator "$REAL_LIST"
 check "model: vandaag genereert de echte lijst niets (niemand heeft het blok aan)" \
     test -z "$(generated "$REAL_LIST" "$REPO_ROOT/nextcloud-platform/values/tenants")"
 check "CODEOWNERS noemt GitHub-gebruikers voor de lijst" grep -qE '^nextcloud-platform/values/demo-rebuild-tenants\.yaml( @[A-Za-z0-9-]+(/[A-Za-z0-9_.-]+)?)+$' "$REPO_ROOT/CODEOWNERS"

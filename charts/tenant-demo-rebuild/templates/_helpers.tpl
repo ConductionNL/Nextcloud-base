@@ -13,14 +13,20 @@ roept dit aan, zodat er nooit een half gerenderde set ontstaat.
 {{- fail (printf "Tenant %q staat niet op de lijst van demo-tenants (nextcloud-platform/values/demo-rebuild-tenants.yaml). Alleen het platform zet de nachtelijke herbouw aan; er wordt niets gerenderd." .Values.tenant.name) -}}
 {{- end -}}
 {{- if not .Values.apiServer.cidrs -}}
-{{- fail "apiServer.cidrs is leeg: de egress van de Job mag alleen naar de Kubernetes API-server, en die adressen zijn per cluster (charts/tenant-demo-rebuild/values.yaml). Er wordt niets gerenderd." -}}
+{{- fail "apiServer.cidrs is leeg: de egress van de Job mag alleen naar de Kubernetes API-server, en die adressen zijn per cluster. De ApplicationSet leest ze uit de annotatie nextcloud.platform/apiserver-cidrs op de cluster-Secret van Argo (docs/DEMO-REBUILD.md); ontbreekt die, dan wordt er niets gerenderd." -}}
 {{- end -}}
 {{- range .Values.apiServer.cidrs -}}
-{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" .) -}}
-{{- fail (printf "apiServer.cidrs bevat %q; verwacht één IPv4-adres als /32, zoals 10.250.0.1/32: de API-server en het ClusterIP van default/kubernetes zijn losse adressen." .) -}}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" (toString .)) -}}
+{{- fail (printf "apiServer.cidrs bevat %q; verwacht één IPv4-adres als /32, zoals 192.0.2.1/32: de API-server en het ClusterIP van default/kubernetes zijn losse adressen." (toString .)) -}}
 {{- end -}}
-{{- if or (hasSuffix "/0" .) (hasPrefix "0.0.0.0" .) -}}
-{{- fail (printf "apiServer.cidrs bevat %q: dat is elk adres, niet de API-server." .) -}}
+{{- $cidr := . -}}
+{{- range splitList "." (trimSuffix "/32" .) -}}
+{{- if gt (atoi .) 255 -}}
+{{- fail (printf "apiServer.cidrs bevat %q: %q is geen octet (0 tot en met 255)." $cidr .) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq . "0.0.0.0/32" -}}
+{{- fail "apiServer.cidrs bevat \"0.0.0.0/32\": dat is geen adres van de API-server." -}}
 {{- end -}}
 {{- end -}}
 {{- if ne .Release.Namespace .Values.tenant.name -}}

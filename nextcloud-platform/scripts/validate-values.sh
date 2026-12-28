@@ -633,22 +633,53 @@ DEMO_REBUILD_MAX_START_MINUTE=42
 # staat, mag de herbouw niet aanzetten (de ApplicationSet maakt dan ook niets).
 DEMO_REBUILD_ALLOWLIST="${REPO_ROOT}/values/demo-rebuild-tenants.yaml"
 
-# De lijst van demo-tenants zelf: elke demoTenant is een tenantnaam (hij komt
-# letterlijk in het globpad van de git-generator) en staat er één keer op.
+# De lijst van demo-tenants zelf. Hij moet leesbare YAML zijn en een lijst van
+# maps; elke demoTenant is een tenantnaam als string (hij komt letterlijk in het
+# globpad van de git-generator), staat er één keer op en heeft een niet-lege
+# reason. Een fout hier telt als fout van de hele run.
 validate_demo_rebuild_allowlist() {
-    [ -f "$DEMO_REBUILD_ALLOWLIST" ] || return 0
-    local bad dup
-    bad="$(yq eval '.[].demoTenant' "$DEMO_REBUILD_ALLOWLIST" 2>/dev/null | grep -vxE '[a-z][a-z0-9-]*' || true)"
-    if [ -n "$bad" ]; then
-        log_error "$DEMO_REBUILD_ALLOWLIST: demoTenant moet een tenantnaam zijn (kleine letters, cijfers, streepjes), niet: $(echo "$bad" | tr '\n' ' ')"
-        ((ERRORS++))
+    local list="$DEMO_REBUILD_ALLOWLIST"
+    [ -f "$list" ] || return 0
+    local kind n i item_type tenant tenant_type reason_type reason_len names="" has_error=0
+    if ! kind="$(yq eval 'type' "$list" 2>&1)"; then
+        log_error "$list: geen geldige YAML: $kind"
+        return 1
     fi
-    dup="$(yq eval '.[].demoTenant' "$DEMO_REBUILD_ALLOWLIST" 2>/dev/null | sort | uniq -d)"
+    if [ "$kind" != "!!seq" ]; then
+        log_error "$list: moet een lijst zijn (\`- demoTenant: <tenant>\` met \`reason\`, of \`[]\`), maar is $kind."
+        return 1
+    fi
+    n="$(yq eval 'length' "$list")"
+    for i in $(seq 0 $((n - 1))); do
+        item_type="$(yq eval ".[$i] | type" "$list")"
+        if [ "$item_type" != "!!map" ]; then
+            log_error "$list: element $((i + 1)) moet een map zijn met demoTenant en reason, maar is $item_type."
+            has_error=1
+            continue
+        fi
+        tenant_type="$(yq eval ".[$i].demoTenant | type" "$list")"
+        tenant="$(yq eval ".[$i].demoTenant // \"<ontbreekt>\"" "$list")"
+        if [ "$tenant_type" != "!!str" ] || ! [[ "$tenant" =~ ^[a-z][a-z0-9-]*$ ]]; then
+            log_error "$list: element $((i + 1)): demoTenant moet een tenantnaam zijn (kleine letters, cijfers, streepjes), niet: $tenant ($tenant_type)."
+            has_error=1
+        else
+            names+="$tenant"$'\n'
+        fi
+        reason_type="$(yq eval ".[$i].reason | type" "$list")"
+        reason_len=0
+        [ "$reason_type" = "!!str" ] && reason_len="$(yq eval ".[$i].reason | trim | length" "$list")"
+        if [ "$reason_len" -eq 0 ]; then
+            log_error "$list: element $((i + 1)) ($tenant): reason ontbreekt of is leeg. Zet erbij waarom dit een publieke demo zonder echte gegevens is."
+            has_error=1
+        fi
+    done
+    local dup
+    dup="$(printf '%s' "$names" | sort | uniq -d)"
     if [ -n "$dup" ]; then
-        log_error "$DEMO_REBUILD_ALLOWLIST: demoTenant staat dubbel op de lijst: $(echo "$dup" | tr '\n' ' ')"
-        ((ERRORS++))
+        log_error "$list: demoTenant staat dubbel op de lijst: $(echo "$dup" | tr '\n' ' ')"
+        has_error=1
     fi
-    return 0
+    return $has_error
 }
 
 # Sleutels onder een pad toetsen aan een allowlist.
@@ -879,7 +910,7 @@ validate_tenant_file() {
     validate_frontend_image "$file" || ((file_errors++))
     validate_frontend_keys "$file" || ((file_errors++))
     validate_frontend_branding "$file" || ((file_errors++))
-    validate_demo_rebuild "$file" || ((file_errors++))
+    validate_demo_rebuild "$file" || file_errors=$((file_errors + 1))
     check_for_secrets "$file" || true  # Warnings only
     
     if [ $file_errors -eq 0 ]; then
@@ -923,7 +954,8 @@ main() {
         echo ""
     done
 
-    validate_demo_rebuild_allowlist
+    # Fouten tellen via log_error in ERRORS; de exitstatus is hier geen crash.
+    validate_demo_rebuild_allowlist || true
 
     # Check shared values files for canary-only settings (guardrail)
     if command -v conftest &>/dev/null; then
@@ -944,7 +976,6 @@ main() {
                 log_success "Shared values guardrails passed"
             else
                 log_error "Shared values guardrails FAILED — dangerous settings found in shared files"
-                ((ERRORS++))
             fi
         fi
         echo ""

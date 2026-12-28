@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-12-23
+last_reviewed: 2026-12-28
 owner: info@conduction.nl
 ---
 
@@ -16,12 +16,9 @@ zijn eigen tenantbestand zet `tenant.components.demoRebuild` aan. Een
 tenantbestand alleen kan de herbouw dus nooit aanzetten, ook niet op een
 productie-tenant van een klant.
 
-Wie de lijst bewaakt: CODEOWNERS noemt `@rjzondervan` en `@rubenvdlinde` als
-eigenaren van de lijst. GitHub telt de goedkeuring van de auteur van een PR
-niet mee, dus een tenant op de lijst zetten vraagt dan een tweede persoon.
-Dat dwingt GitHub pas af als de ruleset van `main` een `pull_request`-regel
-met `require_code_owner_review` heeft; zonder die regel is het label
-`change/platform` met het mergevenster de enige poort.
+Een tweede persoon die de lijst goedkeurt, is op dit moment een afspraak en
+geen technische poort. Hoe dat zit, staat onder
+[Wie de lijst kan wijzigen](#wie-de-lijst-kan-wijzigen).
 
 ## Hoe het werkt
 
@@ -67,7 +64,9 @@ Deployment en de StatefulSet lezen en schalen, de twee PVC's en de
 Postgres-pod lezen en verwijderen, alles op naam; daarnaast `get` (geen
 `list`) op persistentvolumes, om de reclaimPolicy te lezen. Geen `pods/exec`,
 geen secrets, niets aanmaken. De egress van de Job gaat alleen naar DNS en
-naar de adressen van de API-server in `apiServer.cidrs`.
+naar de adressen van de API-server in `apiServer.cidrs`. Die komen uit een
+annotatie op de cluster-Secret van Argo, niet uit deze repo (zie
+[Voorwaarden](#voorwaarden)).
 
 ### Reclaim policy
 
@@ -98,8 +97,8 @@ startupProbe:
 ```
 
 Eerst de lijst, in een platform-PR (`classify-change.sh` ziet een wijziging
-aan dat bestand als platform; de eigenaren uit CODEOWNERS keuren hem goed,
-zie boven):
+aan dat bestand als platform; wie hem goedkeurt, staat onder
+[Wie de lijst kan wijzigen](#wie-de-lijst-kan-wijzigen)):
 
 ```yaml
 - demoTenant: zuiddrecht-prod
@@ -108,6 +107,12 @@ zie boven):
 ```
 
 Zet daar alleen een publieke demo zonder echte gegevens op, met de reden.
+
+`validate-values.sh` weigert de lijst als hij geen geldige YAML is, geen lijst
+is (een lege lijst is `[]`), een element geen map is, een `demoTenant`
+ontbreekt, `null` is, geen string is of geen tenantnaam is (kleine letters,
+cijfers, streepjes, dus ook geen glob), een `reason` ontbreekt of leeg is, of
+een tenant er twee keer op staat.
 
 `validate-values.sh` weigert het blok als:
 
@@ -136,16 +141,71 @@ Aanzetten of het blok wijzigen terwijl het aan staat, is voor
 het venster en canary. Uitzetten blijft tenant-additief, zodat stoppen snel
 kan.
 
-Voorwaarden:
+### Voorwaarden
 
-- `apiServer.cidrs` in `charts/tenant-demo-rebuild/values.yaml` is ingevuld met
-  de adressen van de Kubernetes API-server van het cluster. Die staan niet in
-  deze repo; leeg rendert de chart niet. Haal ze uit
+- De adressen van de Kubernetes API-server staan op het cluster. Deze repo is
+  publiek en er komt geen clusteradres in, ook geen intern adres: dat zegt
+  iets over hoe het cluster is opgebouwd. De ApplicationSet leest ze uit een
+  annotatie op de cluster-Secret van Argo voor `in-cluster`. Het platform zet
+  daar één keer met de hand:
+
+  - het label `nextcloud.platform/demo-rebuild: "true"`, waarop de
+    clusters-generator de Secret kiest;
+  - de annotatie `nextcloud.platform/apiserver-cidrs`, komma-gescheiden, elk
+    adres als `/32`, bijvoorbeeld `"<a.b.c.d>/32,<e.f.g.h>/32"`.
+
+  De adressen zijn die uit
   `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes`
-  plus het ClusterIP van de service `default/kubernetes`, elk als `/32`.
-- Voor de eerste tenant de echte uitvoer van de matrix één keer nakijken op
-  accept: `argocd appset generate` op `nextcloud-tenant-demo-rebuild`. De suite
-  toetst een nagebouwd model van de matrix, niet wat Argo ervan maakt.
+  plus het ClusterIP van de service `default/kubernetes`
+  (`kubectl get service -n default kubernetes -o jsonpath='{.spec.clusterIP}'`).
+  Sommige CNI's toetsen een NetworkPolicy voor de vertaling naar het endpoint,
+  andere erna; daarom allebei.
+
+  Kijk eerst of er al een cluster-Secret voor `in-cluster` is, zodat je er
+  geen tweede naast zet of een bestaande overschrijft:
+
+  ```bash
+  kubectl get secret -n argocd -l argocd.argoproj.io/secret-type=cluster
+  ```
+
+  Is er een, zet dan label en annotatie op die Secret:
+
+  ```bash
+  kubectl label secret -n argocd <secret> nextcloud.platform/demo-rebuild=true
+  kubectl annotate secret -n argocd <secret> \
+    nextcloud.platform/apiserver-cidrs='<a.b.c.d>/32,<e.f.g.h>/32'
+  ```
+
+  Is er geen, maak hem dan zo:
+
+  ```yaml
+  apiVersion: v1
+  kind: Secret
+  metadata:
+    name: in-cluster
+    namespace: argocd
+    labels:
+      argocd.argoproj.io/secret-type: cluster
+      nextcloud.platform/demo-rebuild: "true"
+    annotations:
+      nextcloud.platform/apiserver-cidrs: "<a.b.c.d>/32,<e.f.g.h>/32"
+  stringData:
+    name: in-cluster
+    server: https://kubernetes.default.svc
+  ```
+
+  Zet het label op die ene Secret en op geen andere: de Application gaat
+  altijd naar `https://kubernetes.default.svc`, dus de adressen moeten die van
+  dit cluster zijn. Zonder de Secret of het label maakt de ApplicationSet
+  niets. Zonder de annotatie, of met een lege, wordt `apiServer.cidrs` `[]` en
+  weigert de chart te renderen. Een adres dat geen `/32` is of een octet boven
+  255 heeft, rendert ook niet. De PR van Nextcloud Office (#227) zet op
+  dezelfde Secret op dezelfde manier `nextcloud.platform/pod-cidrs`.
+- Voor de eerste tenant de echte uitvoer van de geneste matrix één keer
+  nakijken op accept:
+  `argocd appset generate nextcloud-platform/argo/applicationsets/nextcloud-tenant-demo-rebuild.yaml`.
+  De suite toetst de opbouw van de generators en een nagebouwd model van de
+  binnenste matrix, niet wat Argo ervan maakt.
 - De ApplicationSet zelf komt binnen via `nextcloud-platform-bootstrap` (geen
   `automated`); die moet een mens syncen.
 - De generator leest tenantbestanden van `release`, en de chart volgt dezelfde
@@ -153,6 +213,46 @@ Voorwaarden:
   herbouw pas na promotie naar `release`.
 - `nc-<tenant>` moet `selfHeal` aan hebben (de ApplicationSet
   `nextcloud-tenants` zet dat voor elke tenant).
+
+## Wie de lijst kan wijzigen
+
+Wat er nu echt geldt voor een wijziging aan
+`nextcloud-platform/values/demo-rebuild-tenants.yaml`:
+
+- `classify-change.sh` ziet de wijziging als platform. Die PR krijgt dus geen
+  automatische promotie en vraagt het label `change/platform`.
+- CODEOWNERS noemt `@rjzondervan` en `@rubenvdlinde`. GitHub vraagt hun
+  review aan, maar eist hem niet: de ruleset van `main` (26607527) heeft
+  alleen de regels `deletion`, `non_fast_forward` en
+  `required_status_checks`, geen `pull_request`-regel.
+- Ook een `pull_request`-regel met `require_code_owner_review` zou op zichzelf
+  geen tweede persoon afdwingen. De ruleset heeft twee bypass-actoren met
+  `bypass_mode: always`: `OrganizationAdmin` en het team `developers`. Beide
+  code owners zitten in allebei, dus elk van hen kan een eigen lijst-PR alleen
+  mergen.
+- Het label `change/platform` is geen poort: de auteur van de PR zet het
+  zelf. Het mergevenster (17:00 tot 07:00) bestaat alleen in
+  `.github/workflows/scheduled-merge.yaml`, en die pakt alleen PR's met een
+  label `merge-wave/<n>` op. Wie schrijfrechten heeft, kan een PR met groene
+  checks op elk moment met de hand mergen.
+
+Een tweede persoon is dus een afspraak. Wat de lijst technisch wel regelt: een
+tenant komt er alleen op met een aparte platformwijziging in een eigen
+bestand, en de ApplicationSet, de chart, het script en de validator weigeren
+een tenant die er niet op staat.
+
+Wat een `pull_request`-regel op `main` daarnaast zou doen:
+
+- `scheduled-merge.yaml` merget met `GITHUB_TOKEN`, zonder `--admin`. Een
+  lijst-PR zonder goedkeuring faalt dan op `gh pr merge`. Dat is wat je wilt,
+  maar de workflow escaleert die fout en stopt met `exit 1` (regels 410 tot
+  413), zodat de rest van de wachtrij in die run niet meer aan bod komt.
+- De automatische revert na een kapotte canary is een directe push,
+  `git push origin HEAD:main` (regel 503). Een `pull_request`-regel staat die
+  niet toe.
+
+Of die regel er komt en of de bypass-lijst verandert, is een besluit van
+Robert over de ruleset van `main`, los van deze component.
 
 ## Het herbouwvenster: 02:00 tot 04:00
 
@@ -250,10 +350,9 @@ De keuzes in deze component, met de reden erbij:
   PR, als het aanzetten zelf. Het bewijst dan niet dat iemand anders de tenant
   als demo heeft erkend. De lijst is een apart platformbestand.
 - **Twee personen in CODEOWNERS, geen team.** Er is geen team met precies de
-  platformeigenaren en schrijfrechten op deze repo. Met twee personen keurt
-  altijd de ander goed, omdat GitHub de goedkeuring van de auteur niet
-  meetelt. Afgedwongen wordt dat pas met een `pull_request`-regel met
-  `require_code_owner_review` op `main`.
+  platformeigenaren en schrijfrechten op deze repo. CODEOWNERS zorgt nu alleen
+  dat hun review wordt aangevraagd; afdwingen doet het niet (zie
+  [Wie de lijst kan wijzigen](#wie-de-lijst-kan-wijzigen)).
 - **Weigeren bij `reclaimPolicy: Retain`, niet zelf opruimen.** Een PV heeft
   geen vaste naam. Zelf opruimen zou `delete` op alle PV's van het cluster
   vragen; nu is alleen `get` nodig.
@@ -261,9 +360,30 @@ De keuzes in deze component, met de reden erbij:
   `selfHeal` aan en zet de replica's bij een sync terug. Bij eerst schalen kan
   een pod terugkomen op het oude volume. Een pod met een PVC op verwijderen
   plant de scheduler niet in.
-- **Alleen `/32` in `apiServer.cidrs`.** De API-server en het ClusterIP van
-  `default/kubernetes` zijn losse adressen. Een breder prefix zet de egress op
-  443 en 6443 weer open voor veel meer dan de API-server.
+- **De adressen van de API-server uit een annotatie op de cluster-Secret.**
+  Besluit van Robert. Deze repo is publiek, en ook een intern adres zegt iets
+  over hoe het cluster is opgebouwd. De annotatie staat op het cluster en komt
+  via een clusters-generator in de Application, dus er komt nooit een adres in
+  git. Het faalt dicht: zonder Secret geen Application, zonder annotatie geen
+  render. Afgevallen: een serviceregel van Calico (de API
+  `projectcalico.org/v3` staat niet op het cluster), Helm `lookup` (altijd
+  leeg onder `helm template` van Argo), een aparte private values-repo (die
+  wil Robert niet erbij) en een Job die zijn eigen egress opent (die heeft
+  eerst API-toegang nodig, en een pod die zijn eigen NetworkPolicy schrijft,
+  kan alles openzetten). Eén sleutelvorm voor de vloot:
+  `nextcloud.platform/<wat>`, zoals `nextcloud.platform/pod-cidrs` in #227.
+- **De clusters-generator als tweede kind van de buitenste matrix.** Een
+  matrix vult de templates van zijn tweede kind in met de params van het
+  eerste. Stond de clusters-generator eerst, dan zou het pad
+  `tenant-{{ .demoTenant }}.yaml` in de binnenste matrix worden ingevuld met
+  de params van het cluster, waar `demoTenant` niet in zit. Dat is gelezen uit
+  hoe Argo een matrix opbouwt, niet op het cluster gezien; `argocd appset
+  generate` op accept bevestigt het.
+- **Alleen `/32` in `apiServer.cidrs`, elk octet 0 tot en met 255.** De
+  API-server en het ClusterIP van `default/kubernetes` zijn losse adressen.
+  Een breder prefix zet de egress op 443 en 6443 weer open voor veel meer dan
+  de API-server. Een octet boven 255 weigert de API-server ook, maar de chart
+  zegt dan zelf wat er mis is.
 - **Het venster 02:00 tot 04:00.** Besluit van Ruben op 23 december 2026. De
   run is om 04:00 klaar, wanneer in de winter het onderhoudsvenster van
   Nextcloud begint, zodat de twee elkaar niet raken.
@@ -272,6 +392,8 @@ De keuzes in deze component, met de reden erbij:
 
 De suite `nextcloud-platform/tests/run-demo-rebuild-tests.sh` draait het
 script tegen een nep-kubectl die de regels van een cluster nabootst. Op een
-echt cluster nog te bevestigen: de RBAC van `kubectl scale` en `kubectl
+echt cluster nog te bevestigen: wat Argo van de geneste matrix met de
+clusters-generator maakt (`argocd appset generate`, zie
+[Voorwaarden](#voorwaarden)), de RBAC van `kubectl scale` en `kubectl
 delete` met deze image, dat de scheduler een pod met een PVC op verwijderen
 niet inplant, en de duur van de herinstallatie per tenant.

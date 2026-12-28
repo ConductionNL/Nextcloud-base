@@ -15,7 +15,7 @@
 # voor de vloot niets op.
 #
 # Twee sleutels. Een tenant krijgt de herbouw alleen als hij BEIDE heeft
-# (wie de lijst goedkeurt: CODEOWNERS en docs/DEMO-REBUILD.md):
+# (wie de lijst kan wijzigen: docs/DEMO-REBUILD.md):
 #
 #   1. hij staat op nextcloud-platform/values/demo-rebuild-tenants.yaml, de
 #      lijst van demo-tenants. Die is van het platform: een wijziging is voor
@@ -28,6 +28,17 @@
 # alleen zijn eigen tenantbestand, en de post-selector houdt alleen
 # `enabled: true` over (een ontbrekende key matcht `In` niet). pathParamPrefix
 # houdt de path-params van de twee git-generators uit elkaar.
+#
+# Daaromheen een tweede matrix met een clusters-generator: de adressen van de
+# API-server (apiServer.cidrs) staan niet in deze publieke repo, maar in de
+# annotatie `nextcloud.platform/apiserver-cidrs` op de cluster-Secret van Argo
+# met het label `nextcloud.platform/demo-rebuild: "true"` (de Secret
+# `in-cluster` in `argocd`, gezet door het platform). Zonder die Secret levert
+# de matrix niets; zonder de annotatie wordt apiServer.cidrs `[]` en weigert de
+# chart te renderen. De clusters-generator staat als tweede kind: een matrix
+# vult de templates van zijn tweede kind in met de params van het eerste, en
+# het pad `tenant-{{ .demoTenant }}.yaml` in de binnenste matrix moet zijn
+# eigen demoTenant houden (docs/DEMO-REBUILD.md, "Waarom zo").
 #
 # Bewust GEEN preserveResourcesOnDeletion (anders dan nextcloud-tenants en
 # nextcloud-tenant-routes): deze Application bezit niets met data, alleen een
@@ -50,21 +61,29 @@ spec:
   generators:
     - matrix:
         generators:
-          # De lijst van demo-tenants (platform). Elk element levert
-          # .demoTenant.
-          - git:
-              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
-              revision: release
-              pathParamPrefix: allowlist
-              files:
-                - path: "nextcloud-platform/values/demo-rebuild-tenants.yaml"
-          # Alleen het tenantbestand van die tenant; bestaat het niet, dan
-          # komt er niets.
-          - git:
-              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
-              revision: release
-              files:
-                - path: "nextcloud-platform/values/tenants/tenant-{{ .demoTenant }}.yaml"
+          - matrix:
+              generators:
+                # De lijst van demo-tenants (platform). Elk element levert
+                # .demoTenant.
+                - git:
+                    repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+                    revision: release
+                    pathParamPrefix: allowlist
+                    files:
+                      - path: "nextcloud-platform/values/demo-rebuild-tenants.yaml"
+                # Alleen het tenantbestand van die tenant; bestaat het niet,
+                # dan komt er niets.
+                - git:
+                    repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+                    revision: release
+                    files:
+                      - path: "nextcloud-platform/values/tenants/tenant-{{ .demoTenant }}.yaml"
+          # De cluster-Secret met de adressen van de API-server. Levert
+          # .metadata.annotations.
+          - clusters:
+              selector:
+                matchLabels:
+                  nextcloud.platform/demo-rebuild: "true"
 
       # Opt-in in het tenantbestand, zelfde mechaniek als de gateway-selector
       # in nextcloud-tenant-routes: de geflattende params met dotted keys.
@@ -111,6 +130,12 @@ spec:
               enabled: true
               confirmWipe: {{ default "" $dr.confirmWipe | toJson }}
               schedule: {{ default "0 2 * * *" $dr.schedule | toJson }}
+            # Uit de annotatie op de cluster-Secret, komma-gescheiden. Ontbreekt
+            # die, dan `[]`, en de chart weigert te renderen.
+            {{- $ann := default dict (default dict .metadata).annotations }}
+            {{- $cidrs := nospace (default "" (index $ann "nextcloud.platform/apiserver-cidrs")) }}
+            apiServer:
+              cidrs: {{ if $cidrs }}{{ splitList "," $cidrs | toJson }}{{ else }}[]{{ end }}
 
       # Altijd de namespace met de naam van de tenant, nooit tenant.namespace:
       # een overgenomen of verkeerde namespace-override kan de Job zo niet bij
