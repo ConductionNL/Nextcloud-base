@@ -131,6 +131,35 @@ validate_no_disallowed_fields() {
     return $has_error
 }
 
+# Sleutels die een tenantbestand niet op het hoogste niveau mag hebben. Een
+# ApplicationSet die tenantbestanden in een matrix met een andere generator
+# combineert, voegt de params van beide kinderen samen met mergo (WithOverride;
+# geneste maps worden diep samengevoegd). Elke top-level sleutel van het
+# tenantbestand is zo'n param. Heet hij als een param van een
+# clusters-generator (`metadata`, `name`, `nameNormalized`, `server`,
+# `project`, `values`) of van de lijst van demo-tenants (`demoTenant`,
+# `reason`, de padparams `path` en `allowlist`), dan kan hij die overschrijven
+# of aanvullen. Een adres dat in een annotatie op de cluster-Secret hoort, kan
+# dan alsnog uit git komen. Daarom weigeren we die sleutels in elk
+# tenantbestand, ook als geen ApplicationSet ze vandaag leest.
+TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project values demoTenant reason path allowlist)
+
+# De keys komen na explode(.), zodat een merge key (`<<: *anker`) niets kan
+# verbergen, uit elk document en uit elke map in een lijst: de git-generator
+# leest een lijst als een rij param-sets.
+validate_tenant_reserved_top_level_keys() {
+    local file="$1" key reserved has_error=0
+    while IFS= read -r key; do
+        for reserved in "${TENANT_RESERVED_TOP_LEVEL_KEYS[@]}"; do
+            if [ "$key" = "$reserved" ]; then
+                log_error "$file: sleutel \`$key\` op het hoogste niveau is niet toegestaan. Een ApplicationSet voegt het tenantbestand samen met de params van de cluster-Secret en andere generators, en deze sleutel kan die overschrijven (bijvoorbeeld de annotaties met adressen). Zet tenantinstellingen onder \`tenant:\`."
+                has_error=1
+            fi
+        done
+    done < <(yq eval 'explode(.) | (select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]' "$file" 2>/dev/null)
+    return $has_error
+}
+
 # Validate tenant name format
 validate_tenant_name() {
     local file="$1"
@@ -658,7 +687,9 @@ validate_demo_rebuild_allowlist() {
             continue
         fi
         tenant_type="$(yq eval ".[$i].demoTenant | type" "$list")"
-        tenant="$(yq eval ".[$i].demoTenant // \"<ontbreekt>\"" "$list")"
+        # De ruwe waarde voor de melding: `//` zou ook `false` vervangen. Een
+        # ontbrekende sleutel geeft `null`.
+        tenant="$(yq eval ".[$i].demoTenant" "$list")"
         if [ "$tenant_type" != "!!str" ] || ! [[ "$tenant" =~ ^[a-z][a-z0-9-]*$ ]]; then
             log_error "$list: element $((i + 1)): demoTenant moet een tenantnaam zijn (kleine letters, cijfers, streepjes), niet: $tenant ($tenant_type)."
             has_error=1
@@ -894,6 +925,7 @@ validate_tenant_file() {
     validate_yaml_syntax "$file" || ((file_errors++))
     validate_required_fields "$file" || ((file_errors++))
     validate_no_disallowed_fields "$file" || ((file_errors++))
+    validate_tenant_reserved_top_level_keys "$file" || file_errors=$((file_errors + 1))
     validate_tenant_name "$file" || ((file_errors++))
     validate_tenant_name_convention "$file" || ((file_errors++))
     validate_namespace_convention "$file" || ((file_errors++))

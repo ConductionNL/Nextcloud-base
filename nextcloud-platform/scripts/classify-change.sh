@@ -90,9 +90,10 @@ done
 # tenant.components.demoRebuild wist elke nacht de tenant
 # (charts/tenant-demo-rebuild). Een tenantbestand dat dat blok aanzet, of
 # wijzigt terwijl het aan staat, is dus geen tenant-additieve wijziging en gaat
-# niet zonder venster en canary naar `release`. Uitzetten (enabled: false of
-# het blok weg) blijft tenant-additief, zodat stoppen snel kan. Zonder yq, of
-# als een bestand niet te lezen is: veilig kiezen, dus platform.
+# niet zonder het mergevenster (ma t/m do, 17:00 tot 07:00) en canary naar
+# `release`. Uitzetten (enabled: false of het blok weg) blijft
+# tenant-additief, zodat stoppen snel kan. Zonder yq, of als een bestand niet
+# te lezen is: veilig kiezen, dus platform.
 demo_rebuild_block() { # <sha> <pad> -> het blok als JSON, of null
   git show "$1:$2" 2>/dev/null | yq -o=json -I=0 '.tenant.components.demoRebuild // null' 2>/dev/null
 }

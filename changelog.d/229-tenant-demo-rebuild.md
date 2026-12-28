@@ -15,24 +15,29 @@ admission policy.
 
 Alleen tenants op de lijst van demo-tenants van het platform
 (`nextcloud-platform/values/demo-rebuild-tenants.yaml`, met zuiddrecht-prod)
-kunnen het aanzetten; een tenantbestand alleen kan het niet. CODEOWNERS
-vraagt de review van `@rjzondervan` en `@rubenvdlinde` voor die lijst aan,
-maar eist hem niet; hoe de poort echt werkt, staat in de docs. De validator
-weigert een lijst die geen geldige YAML of geen lijst is, en een element
-zonder tenantnaam als `demoTenant` (ook `null` of `true`), zonder `reason`, of
-dubbel. De Job mag alleen schalen en de twee PVC's en de Postgres-pod
-weghalen, op naam, en de PV's lezen: hij weigert als een volume niet op
-`reclaimPolicy: Delete` staat. Egress alleen naar DNS en de API-server
-(`apiServer.cidrs`, losse adressen als `/32`). Die adressen staan niet in deze
-repo: de ApplicationSet leest ze uit de annotatie
+kunnen het aanzetten; een tenantbestand alleen kan het niet. CODEOWNERS vraagt
+de review van `@rjzondervan` en `@rubenvdlinde` voor die lijst aan, maar eist
+hem niet; hoe de poort echt werkt, staat in de docs. De validator weigert een
+lijst die geen geldige YAML of geen lijst is, en een element zonder tenantnaam
+als `demoTenant` (ook `null`, `true` of `false`), zonder `reason`, of dubbel.
+De Job mag alleen schalen en de twee PVC's en de Postgres-pod weghalen, op
+naam, en de PV's lezen: hij weigert als een volume niet op `reclaimPolicy:
+Delete` staat. Egress alleen naar DNS en de API-server (`apiServer.cidrs`,
+losse adressen als `/32`, elk octet 0 tot en met 255 zonder voorloopnul). Die
+adressen staan niet in deze repo: de ApplicationSet leest ze uit de annotatie
 `nextcloud.platform/apiserver-cidrs` op de cluster-Secret van Argo met het
 label `nextcloud.platform/demo-rebuild: "true"`, die het platform zet; zonder
-die annotatie rendert de chart niet. `validate-values.sh` controleert het blok
-(bevestiging, boolean, een start tussen 02:00 en 02:42, alleen eigen
-Postgres, geen S3, een opstartbudget van minstens een uur);
-`classify-change.sh` maakt aanzetten tot een platformwijziging. Nieuwe suite
-`tests/run-demo-rebuild-tests.sh` (41 cases) en 31
-validator-cases. Geen bestaande tenant verandert: geen enkel tenantbestand
-heeft `tenant.components`, en de tenant-ApplicationSet is niet aangeraakt.
-Elke fout van de validator telt één keer: `log_error` telt, er staat geen
-extra `((ERRORS++))` achter (ook niet meer bij de conftest-check). Zie `docs/DEMO-REBUILD.md`.
+die annotatie rendert de chart niet. Een tenantbestand mag geen top-level
+sleutel hebben die in de matrix een param van de cluster-Secret of de lijst
+kan overschrijven (`metadata`, `name`, `nameNormalized`, `server`, `project`,
+`values`, `demoTenant`, `reason`, `path`, `allowlist`):
+`validate_tenant_reserved_top_level_keys` weigert dat in elk tenantbestand.
+`validate-values.sh` controleert het blok (bevestiging, boolean, een start
+tussen 02:00 en 02:42, alleen eigen Postgres, geen S3, een opstartbudget van
+minstens een uur); `classify-change.sh` maakt aanzetten tot een
+platformwijziging. Nieuwe suite `tests/run-demo-rebuild-tests.sh` (43 cases)
+en 32 validator-cases. Geen bestaande tenant verandert: geen enkel
+tenantbestand heeft `tenant.components`, en de tenant-ApplicationSet is niet
+aangeraakt. Elke fout van de validator telt één keer: `log_error` telt, er
+staat geen extra `((ERRORS++))` achter (ook niet meer bij de conftest-check).
+Zie `docs/DEMO-REBUILD.md`.

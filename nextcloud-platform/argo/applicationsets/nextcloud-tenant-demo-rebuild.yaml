@@ -40,6 +40,13 @@
 # het pad `tenant-{{ .demoTenant }}.yaml` in de binnenste matrix moet zijn
 # eigen demoTenant houden (docs/DEMO-REBUILD.md, "Waarom zo").
 #
+# Bij het samenvoegen wint het eerste kind (mergo, WithOverride, diep): elke
+# top-level sleutel van het tenantbestand zou een param van de cluster-Secret
+# kunnen overschrijven, bijvoorbeeld `metadata.annotations`. Daarom weigert
+# validate-values.sh in elk tenantbestand de top-level sleutels `metadata`,
+# `name`, `nameNormalized`, `server`, `project`, `values`, `demoTenant`,
+# `reason`, `path` en `allowlist` (validate_tenant_reserved_top_level_keys).
+#
 # Bewust GEEN preserveResourcesOnDeletion (anders dan nextcloud-tenants en
 # nextcloud-tenant-routes): deze Application bezit niets met data, alleen een
 # CronJob die elke nacht wist. Valt hij weg (`enabled: false` of het blok weg),

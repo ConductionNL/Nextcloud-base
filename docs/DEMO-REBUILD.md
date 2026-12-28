@@ -114,6 +114,12 @@ ontbreekt, `null` is, geen string is of geen tenantnaam is (kleine letters,
 cijfers, streepjes, dus ook geen glob), een `reason` ontbreekt of leeg is, of
 een tenant er twee keer op staat.
 
+In elk tenantbestand weigert `validate-values.sh` bovendien de top-level
+sleutels `metadata`, `name`, `nameNormalized`, `server`, `project`, `values`,
+`demoTenant`, `reason`, `path` en `allowlist`: in de matrix zouden ze de
+params van de cluster-Secret of de lijst overschrijven (zie
+[Waarom zo](#waarom-zo)).
+
 `validate-values.sh` weigert het blok als:
 
 - de tenant niet op de lijst van demo-tenants staat;
@@ -138,8 +144,8 @@ een tenant er twee keer op staat.
 
 Aanzetten of het blok wijzigen terwijl het aan staat, is voor
 `classify-change.sh` een platformwijziging: geen automatische promotie, wel
-het venster en canary. Uitzetten blijft tenant-additief, zodat stoppen snel
-kan.
+het mergevenster (ma t/m do, 17:00 tot 07:00) en canary. Uitzetten blijft
+tenant-additief, zodat stoppen snel kan.
 
 ### Voorwaarden
 
@@ -198,9 +204,9 @@ kan.
   altijd naar `https://kubernetes.default.svc`, dus de adressen moeten die van
   dit cluster zijn. Zonder de Secret of het label maakt de ApplicationSet
   niets. Zonder de annotatie, of met een lege, wordt `apiServer.cidrs` `[]` en
-  weigert de chart te renderen. Een adres dat geen `/32` is of een octet boven
-  255 heeft, rendert ook niet. De PR van Nextcloud Office (#227) zet op
-  dezelfde Secret op dezelfde manier `nextcloud.platform/pod-cidrs`.
+  weigert de chart te renderen. Een adres dat geen `/32` is, een octet boven
+  255 of een voorloopnul heeft, rendert ook niet. #227 (Nextcloud Office, in
+  review) volgt hetzelfde patroon met `nextcloud.platform/pod-cidrs`.
 - Voor de eerste tenant de echte uitvoer van de geneste matrix één keer
   nakijken op accept:
   `argocd appset generate nextcloud-platform/argo/applicationsets/nextcloud-tenant-demo-rebuild.yaml`.
@@ -231,7 +237,7 @@ Wat er nu echt geldt voor een wijziging aan
   code owners zitten in allebei, dus elk van hen kan een eigen lijst-PR alleen
   mergen.
 - Het label `change/platform` is geen poort: de auteur van de PR zet het
-  zelf. Het mergevenster (17:00 tot 07:00) bestaat alleen in
+  zelf. Het mergevenster (ma t/m do, 17:00 tot 07:00) bestaat alleen in
   `.github/workflows/scheduled-merge.yaml`, en die pakt alleen PR's met een
   label `merge-wave/<n>` op. Wie schrijfrechten heeft, kan een PR met groene
   checks op elk moment met de hand mergen.
@@ -245,11 +251,12 @@ Wat een `pull_request`-regel op `main` daarnaast zou doen:
 
 - `scheduled-merge.yaml` merget met `GITHUB_TOKEN`, zonder `--admin`. Een
   lijst-PR zonder goedkeuring faalt dan op `gh pr merge`. Dat is wat je wilt,
-  maar de workflow escaleert die fout en stopt met `exit 1` (regels 410 tot
-  413), zodat de rest van de wachtrij in die run niet meer aan bod komt.
-- De automatische revert na een kapotte canary is een directe push,
-  `git push origin HEAD:main` (regel 503). Een `pull_request`-regel staat die
-  niet toe.
+  maar de workflow escaleert die fout en stopt met `exit 1` (in de stap
+  "Merge, valideer en promoveer", direct na `gh pr merge`), zodat de rest van
+  de wachtrij in die run niet meer aan bod komt.
+- De automatische revert na een kapotte canary, in dezelfde stap, is een
+  directe push: `git push origin HEAD:main`. Een `pull_request`-regel staat
+  die niet toe.
 
 Of die regel er komt en of de bypass-lijst verandert, is een besluit van
 Robert over de ruleset van `main`, los van deze component.
@@ -363,15 +370,20 @@ De keuzes in deze component, met de reden erbij:
 - **De adressen van de API-server uit een annotatie op de cluster-Secret.**
   Besluit van Robert. Deze repo is publiek, en ook een intern adres zegt iets
   over hoe het cluster is opgebouwd. De annotatie staat op het cluster en komt
-  via een clusters-generator in de Application, dus er komt nooit een adres in
-  git. Het faalt dicht: zonder Secret geen Application, zonder annotatie geen
-  render. Afgevallen: een serviceregel van Calico (de API
-  `projectcalico.org/v3` staat niet op het cluster), Helm `lookup` (altijd
-  leeg onder `helm template` van Argo), een aparte private values-repo (die
-  wil Robert niet erbij) en een Job die zijn eigen egress opent (die heeft
-  eerst API-toegang nodig, en een pod die zijn eigen NetworkPolicy schrijft,
-  kan alles openzetten). Eén sleutelvorm voor de vloot:
-  `nextcloud.platform/<wat>`, zoals `nextcloud.platform/pod-cidrs` in #227.
+  via een clusters-generator in de Application. Dat er geen adres uit git
+  komt, hangt ook aan `validate_tenant_reserved_top_level_keys` in
+  `validate-values.sh`: die weigert in elk tenantbestand de top-level sleutels
+  die in de matrix een param van de cluster-Secret of de lijst kunnen
+  overschrijven (zie het punt over top-level sleutels hieronder). Het faalt
+  dicht: zonder Secret geen Application, zonder annotatie geen render.
+  Afgevallen: een serviceregel van Calico (de API `projectcalico.org/v3` staat
+  niet op het cluster), Helm `lookup` (altijd leeg onder `helm template` van
+  Argo), een aparte private values-repo (die wil Robert niet erbij) en een Job
+  die zijn eigen egress opent (die heeft eerst API-toegang nodig, en een pod
+  die zijn eigen NetworkPolicy schrijft, kan alles openzetten). Eén
+  sleutelvorm voor de vloot: `nextcloud.platform/<wat>`. #227 (Nextcloud
+  Office, in review) volgt hetzelfde patroon met
+  `nextcloud.platform/pod-cidrs`.
 - **De clusters-generator als tweede kind van de buitenste matrix.** Een
   matrix vult de templates van zijn tweede kind in met de params van het
   eerste. Stond de clusters-generator eerst, dan zou het pad
@@ -379,11 +391,31 @@ De keuzes in deze component, met de reden erbij:
   de params van het cluster, waar `demoTenant` niet in zit. Dat is gelezen uit
   hoe Argo een matrix opbouwt, niet op het cluster gezien; `argocd appset
   generate` op accept bevestigt het.
-- **Alleen `/32` in `apiServer.cidrs`, elk octet 0 tot en met 255.** De
-  API-server en het ClusterIP van `default/kubernetes` zijn losse adressen.
-  Een breder prefix zet de egress op 443 en 6443 weer open voor veel meer dan
-  de API-server. Een octet boven 255 weigert de API-server ook, maar de chart
-  zegt dan zelf wat er mis is.
+- **Geen top-level `metadata`, `name`, `server` en dergelijke in een
+  tenantbestand.** Argo voegt de params van de twee kinderen van een matrix
+  samen met mergo, met overschrijven en diep in geneste maps, en het eerste
+  kind wint. Hier is dat de binnenste matrix, met elke top-level sleutel van
+  het tenantbestand als param. Een tenantbestand met
+  `metadata.annotations."nextcloud.platform/apiserver-cidrs"` zou de annotatie
+  van de cluster-Secret dus overschrijven, en `classify-change.sh` ziet dat
+  als een gewone tenantwijziging, die automatisch wordt gepromoveerd. De
+  validator weigert daarom `metadata`, `name`, `nameNormalized`, `server`,
+  `project` en `values` (de params van de clusters-generator), `demoTenant` en
+  `reason` (de lijst) en `path` en `allowlist` (de padparams), ook via een
+  merge key, een tweede document of een lijst. Afgevallen: de
+  clusters-generator als eerste kind, zodat de cluster wint. Dan krijgt het
+  pad in de binnenste matrix de verkeerde params (vorige punt), en een sleutel
+  die op de Secret ontbreekt, vult het tenantbestand bij een diepe merge nog
+  steeds aan. Gelezen uit `matrix.go` en mergo, niet op het cluster gezien;
+  welke versie van Argo draait, bevestigt het platform.
+- **Alleen `/32` in `apiServer.cidrs`, elk octet 0 tot en met 255 zonder
+  voorloopnul.** De API-server en het ClusterIP van `default/kubernetes` zijn
+  losse adressen. Een breder prefix zet de egress op 443 en 6443 weer open
+  voor veel meer dan de API-server. Een octet boven 255 weigert de API-server
+  ook, maar de chart zegt dan zelf wat er mis is. Een voorloopnul
+  (`010.0.0.1/32`) is dubbelzinnig: sommige parsers lezen hem als octaal. Eén
+  regex met strikte octetten vangt beide; `0.0.0.0/32` weigert de chart
+  apart.
 - **Het venster 02:00 tot 04:00.** Besluit van Ruben op 23 december 2026. De
   run is om 04:00 klaar, wanneer in de winter het onderhoudsvenster van
   Nextcloud begint, zodat de twee elkaar niet raken.

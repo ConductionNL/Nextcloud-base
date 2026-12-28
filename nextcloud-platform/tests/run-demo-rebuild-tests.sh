@@ -182,14 +182,14 @@ check "API-server 0.0.0.0/32" not helm template t "$CHART" -n zuiddrecht-prod "$
 check "zonder digest" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set image.digest= >/dev/null 2>&1
 finish
 
-start "chart: elk octet van een API-server-adres ligt tussen 0 en 255"
-for bad in 999.1.1.1/32 192.0.2.256/32 256.0.0.1/32 198.51.300.1/32; do
+start "chart: elk octet van een API-server-adres ligt tussen 0 en 255, zonder voorloopnul"
+for bad in 999.1.1.1/32 192.0.2.256/32 256.0.0.1/32 198.51.300.1/32 010.0.0.1/32 00.0.0.0/32 192.0.2.01/32 192.0.002.1/32; do
     check "weigert $bad" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set "apiServer.cidrs={$bad}" >/dev/null 2>&1
-    check "$bad: de melding noemt het octet" grep -q 'geen octet (0 tot en met 255)' \
+    check "$bad: de melding noemt het octet" grep -q 'elk octet 0 tot en met 255 zonder voorloopnul' \
         <(helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set "apiServer.cidrs={$bad}" 2>&1 || true)
 done
-check "203.0.113.255/32 en 192.0.2.0/32 renderen" helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" \
-    --set 'apiServer.cidrs={203.0.113.255/32,192.0.2.0/32}' >/dev/null 2>&1
+check "203.0.113.255/32, 192.0.2.0/32, 198.51.100.10/32 en 192.0.2.199/32 renderen" helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" \
+    --set 'apiServer.cidrs={203.0.113.255/32,192.0.2.0/32,198.51.100.10/32,192.0.2.199/32}' >/dev/null 2>&1
 finish
 
 start "chart: de doelnamen kloppen met de gerenderde tenant (nextcloud 8.9.0)"
@@ -389,6 +389,19 @@ allowlist_validator() { # <lijst> -> uitvoer zonder kleuren in $WORK/vv.out, exi
     return $rc
 }
 run_allowlist_validator() { allowlist_validator "$1" && grep -qx 'Errors: 0' "$WORK/vv.out"; }
+# De echte validator op een los tenantbestand, met een geldige lijst.
+tenant_validator() { # <tenantbestand> -> uitvoer zonder kleuren in $WORK/vv.out, exitstatus van de validator
+    printf -- '- demoTenant: demo-prod\n  reason: publieke demo\n' >"$VV/values/demo-rebuild-tenants.yaml"
+    local rc=0
+    bash "$VV/scripts/validate-values.sh" "$1" >"$WORK/vv.out" 2>&1 || rc=$?
+    sed -i 's/\x1b\[[0-9;]*m//g' "$WORK/vv.out"
+    return $rc
+}
+run_tenant_validator() { tenant_validator "$1" && grep -qx 'Errors: 0' "$WORK/vv.out"; }
+refuses_tenant() { # <tenantbestand> <deelstring>: precies één fout, met <deelstring>
+    if tenant_validator "$1"; then return 1; fi
+    grep -qF -- "$2" "$WORK/vv.out" && grep -qx 'Errors: 1' "$WORK/vv.out"
+}
 # Weigert de lijst met precies één fout (log_error telt; niets telt dubbel) en
 # een melding met <deelstring>.
 refuses_allowlist() { # <lijst> <deelstring>
@@ -402,6 +415,7 @@ printf -- '- reason: publieke demo\n' >"$AL/zonder-demotenant.yaml"
 printf -- '- demoTenant: null\n  reason: publieke demo\n' >"$AL/demotenant-null.yaml"
 printf -- '- demoTenant: ~\n  reason: publieke demo\n' >"$AL/demotenant-tilde.yaml"
 printf -- '- demoTenant: true\n  reason: publieke demo\n' >"$AL/demotenant-true.yaml"
+printf -- '- demoTenant: false\n  reason: publieke demo\n' >"$AL/demotenant-false.yaml"
 printf -- '- demoTenant: 42\n  reason: publieke demo\n' >"$AL/demotenant-getal.yaml"
 printf -- '- demoTenant: "*-prod"\n  reason: publieke demo\n' >"$AL/demotenant-glob.yaml"
 printf -- '- demoTenant: demo-prod\n' >"$AL/zonder-reason.yaml"
@@ -420,10 +434,11 @@ check "lege lijst []" run_allowlist_validator "$AL/leeg.yaml"
 finish
 
 start "lijstvalidatie: demoTenant ontbreekt, is null of geen tenantnaam"
-check "zonder demoTenant" refuses_allowlist "$AL/zonder-demotenant.yaml" 'demoTenant moet een tenantnaam zijn'
-check "demoTenant: null" refuses_allowlist "$AL/demotenant-null.yaml" 'niet: <ontbreekt> (!!null)'
-check "demoTenant: ~" refuses_allowlist "$AL/demotenant-tilde.yaml" 'niet: <ontbreekt> (!!null)'
+check "zonder demoTenant" refuses_allowlist "$AL/zonder-demotenant.yaml" 'demoTenant moet een tenantnaam zijn (kleine letters, cijfers, streepjes), niet: null (!!null)'
+check "demoTenant: null" refuses_allowlist "$AL/demotenant-null.yaml" 'niet: null (!!null)'
+check "demoTenant: ~" refuses_allowlist "$AL/demotenant-tilde.yaml" 'niet: ~ (!!null)'
 check "demoTenant: true" refuses_allowlist "$AL/demotenant-true.yaml" 'niet: true (!!bool)'
+check "demoTenant: false" refuses_allowlist "$AL/demotenant-false.yaml" 'niet: false (!!bool)'
 check "demoTenant: 42" refuses_allowlist "$AL/demotenant-getal.yaml" 'niet: 42 (!!int)'
 check "demoTenant als glob" refuses_allowlist "$AL/demotenant-glob.yaml" 'niet: *-prod (!!str)'
 finish
@@ -443,6 +458,47 @@ finish
 
 start "lijstvalidatie: een tenant staat dubbel"
 check "dubbel" refuses_allowlist "$AL/dubbel.yaml" 'staat dubbel op de lijst: demo-prod'
+finish
+
+# Een top-level sleutel in een tenantbestand is een param in de matrix. Argo
+# voegt de params samen met mergo (WithOverride): eerst die van het tweede kind
+# (clusters), dan die van het eerste (de binnenste matrix, dus het hele
+# tenantbestand) eroverheen. Hier nagebootst met yq `*`, dat net zo diep
+# samenvoegt en de rechterkant laat winnen. Het model laat zien dat een
+# top-level `metadata` de annotatie van de cluster-Secret overschrijft; de
+# echte validate-values.sh moet zo'n tenantbestand weigeren.
+start "botsing: een top-level metadata in het tenantbestand overschrijft de cluster-Secret, en de validator weigert het"
+printf 'metadata:\n  labels:\n    nextcloud.platform/demo-rebuild: "true"\n  annotations:\n    nextcloud.platform/apiserver-cidrs: "203.0.113.1/32"\nname: in-cluster\nserver: https://kubernetes.default.svc\n' >"$WORK/cluster-params.yaml"
+{ base_t; printf 'metadata:\n  annotations:\n    nextcloud.platform/apiserver-cidrs: "198.51.100.9/32"\n'; } >"$WORK/botsing.yaml"
+# shellcheck disable=SC2016 # $p is een yq-variabele
+yq eval-all '. as $p ireduce ({}; . * $p)' "$WORK/cluster-params.yaml" "$WORK/botsing.yaml" >"$WORK/botsing.params.yaml"
+render_appset_values "$WORK/botsing.params.yaml" >"$WORK/botsing.values.yaml"
+check "model: het adres uit het tenantbestand wint van de cluster-Secret" test \
+    "$(yq -o=json -I=0 .apiServer.cidrs "$WORK/botsing.values.yaml")" = '["198.51.100.9/32"]'
+check "buitenste matrix: de binnenste matrix (met het tenantbestand) is het eerste kind" test \
+    "$(yq '.spec.generators[0].matrix.generators[0] | keys | .[0]' "$APPSET")" = "matrix"
+{ cat "$SCRIPT_DIR/cases/tenant-baseline-geen-frontend.yaml"; printf 'metadata:\n  annotations:\n    nextcloud.platform/apiserver-cidrs: "198.51.100.9/32"\n'; } >"$WORK/botsing-tenant.yaml"
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "validate-values.sh weigert top-level metadata.annotations" \
+    refuses_tenant "$WORK/botsing-tenant.yaml" 'sleutel `metadata` op het hoogste niveau is niet toegestaan'
+finish
+
+start "botsing: elke param van de clusters-generator en de lijst is als top-level sleutel geweigerd"
+for key in metadata name nameNormalized server project values demoTenant reason path allowlist; do
+    { cat "$SCRIPT_DIR/cases/tenant-baseline-geen-frontend.yaml"; printf '%s: x\n' "$key"; } >"$WORK/gereserveerd.yaml"
+    check "weigert $key" refuses_tenant "$WORK/gereserveerd.yaml" "sleutel \`$key\` op het hoogste niveau is niet toegestaan"
+done
+check "een tenantbestand met alleen tenant: komt erdoor" run_tenant_validator "$SCRIPT_DIR/cases/tenant-baseline-geen-frontend.yaml"
+# Ook verstopt: via een merge key, in een tweede document of in een lijst
+# (de git-generator maakt van elk element een param-set).
+{ cat "$SCRIPT_DIR/cases/tenant-baseline-geen-frontend.yaml"; printf 'x-anker: &a\n  metadata:\n    annotations: {}\n<<: *a\n'; } >"$WORK/verstopt-merge.yaml"
+{ cat "$SCRIPT_DIR/cases/tenant-baseline-geen-frontend.yaml"; printf -- '---\nmetadata:\n  annotations: {}\n'; } >"$WORK/verstopt-document.yaml"
+printf -- '- metadata:\n    annotations: {}\n' >"$WORK/verstopt-lijst.yaml"
+for v in merge document lijst; do
+    tenant_validator "$WORK/verstopt-$v.yaml" || true
+    # shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+    check "weigert metadata via $v" grep -qF 'sleutel `metadata` op het hoogste niveau is niet toegestaan' "$WORK/vv.out"
+done
 finish
 
 start "vloot: de echte lijst"

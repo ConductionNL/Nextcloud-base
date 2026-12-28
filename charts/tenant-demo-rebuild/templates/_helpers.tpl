@@ -16,14 +16,9 @@ roept dit aan, zodat er nooit een half gerenderde set ontstaat.
 {{- fail "apiServer.cidrs is leeg: de egress van de Job mag alleen naar de Kubernetes API-server, en die adressen zijn per cluster. De ApplicationSet leest ze uit de annotatie nextcloud.platform/apiserver-cidrs op de cluster-Secret van Argo (docs/DEMO-REBUILD.md); ontbreekt die, dan wordt er niets gerenderd." -}}
 {{- end -}}
 {{- range .Values.apiServer.cidrs -}}
-{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" (toString .)) -}}
-{{- fail (printf "apiServer.cidrs bevat %q; verwacht één IPv4-adres als /32, zoals 192.0.2.1/32: de API-server en het ClusterIP van default/kubernetes zijn losse adressen." (toString .)) -}}
-{{- end -}}
-{{- $cidr := . -}}
-{{- range splitList "." (trimSuffix "/32" .) -}}
-{{- if gt (atoi .) 255 -}}
-{{- fail (printf "apiServer.cidrs bevat %q: %q is geen octet (0 tot en met 255)." $cidr .) -}}
-{{- end -}}
+{{- /* Elk octet 0 tot en met 255, zonder voorloopnul (010 leest een parser soms als octaal). */ -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/32$" (toString .)) -}}
+{{- fail (printf "apiServer.cidrs bevat %q; verwacht één IPv4-adres als /32, elk octet 0 tot en met 255 zonder voorloopnul, zoals 192.0.2.1/32: de API-server en het ClusterIP van default/kubernetes zijn losse adressen." (toString .)) -}}
 {{- end -}}
 {{- if eq . "0.0.0.0/32" -}}
 {{- fail "apiServer.cidrs bevat \"0.0.0.0/32\": dat is geen adres van de API-server." -}}
