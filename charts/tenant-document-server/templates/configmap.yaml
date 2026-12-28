@@ -4,9 +4,10 @@
 # Voor de Nextcloud in deze namespace: de adressen waarvandaan Collabora de
 # WOPI-endpoints mag aanroepen. nextcloud-tenants geeft wopi_allowlist als
 # env RICHDOCUMENTS_WOPI_ALLOWLIST aan de pod (configMapKeyRef, optional); de
-# conduction-apps-hook zet hem met occ in richdocuments. Env wordt bij de start
-# van de container gelezen: na een wijziging herstart Nextcloud pas bij de
-# volgende rollout.
+# conduction-apps-hook zet hem met occ in richdocuments. Env wordt alleen bij
+# de start van de container gelezen. Na de eerste sync van deze ConfigMap en
+# na elke wijziging van de annotatie is een herstart van Nextcloud daarom een
+# vaste stap (docs/DOCUMENT-SERVER.md, "De allowlist").
 apiVersion: v1
 kind: ConfigMap
 metadata:

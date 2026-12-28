@@ -108,7 +108,7 @@ spec:
               {{- $ns := default .tenant.name .tenant.namespace -}}
               {{- $dsOn := eq (toString .tenant.components.documentServer.enabled) "true" -}}
               {{- $dsShared := eq (toString .tenant.components.documentServer.mode) "shared" -}}
-              {{- /* mode shared: de gedeelde demo-server uit argo/apps/platform-demo-office.yaml. */ -}}
+              {{- /* mode shared: de gedeelde demo-server uit argo/apps/demo-office.yaml. */ -}}
               {{- $dsHost := ternary "office.demo.commonground.nu" (default (printf "office.%s" $host) .tenant.components.documentServer.host) $dsShared -}}
               {{- $dsInternal := printf "http://collabora.%s.svc.cluster.local:9980" (ternary "platform-demo" $ns $dsShared) -}}
               fullnameOverride: "nextcloud"
@@ -122,9 +122,10 @@ spec:
                   - "{{ $host }}"
                   {{- if $dsOn }}
                   # Collabora belt Nextcloud terug via de interne Service
-                  # (wopi_callback_url). Net als elke trusted domain alleen bij
-                  # de eerste installatie geschreven; zie
-                  # docs/DOCUMENT-SERVER.md voor een bestaande tenant.
+                  # (wopi_callback_url). De chart schrijft trusted domains
+                  # alleen bij de eerste installatie; voor een bestaande
+                  # tenant voegt de conduction-apps-hook hem toe (en haalt hem
+                  # weg als Office uitgaat).
                   - "nextcloud.{{ $ns }}.svc.cluster.local"
                   {{- end }}
                 extraEnv:
@@ -148,8 +149,12 @@ spec:
                   # Nextcloud Office: de conduction-apps-hook zet deze waarden
                   # met occ in de app-config van richdocuments. De allowlist
                   # komt uit de ConfigMap richdocuments-wopi
-                  # (charts/tenant-document-server, door het platform per
-                  # cluster ingevuld); ontbreekt die, dan zet de hook niets.
+                  # (nextcloud-tenant-document-server, uit de annotatie
+                  # nextcloud.platform/pod-cidrs op de cluster-Secret).
+                  # optional, zodat Nextcloud ook zonder die ConfigMap start;
+                  # de hook zet dan niets en logt een ERROR. Env wordt bij de
+                  # start gelezen: na de eerste sync van de ConfigMap en na
+                  # een wijziging is een herstart nodig.
                   - name: RICHDOCUMENTS_WOPI_URL
                     value: {{ $dsInternal | toJson }}
                   - name: RICHDOCUMENTS_PUBLIC_WOPI_URL
