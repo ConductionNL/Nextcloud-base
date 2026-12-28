@@ -621,10 +621,14 @@ validate_frontend_branding() {
 # heeft een eigen ApplicationSet die hem leest; een sleutel die niemand leest
 # wordt stil genegeerd, dus die weigeren we.
 COMPONENT_KEYS=("documentServer")
-DOCUMENT_SERVER_KEYS=("enabled" "mode" "host" "imageTag" "resources" "storage")
+DOCUMENT_SERVER_KEYS=("enabled" "mode" "host" "imageTag" "resources")
 DOCUMENT_SERVER_MODES=("dedicated" "shared")
 DOCUMENT_SERVER_RESOURCE_KEYS=("requests" "limits")
-DOCUMENT_SERVER_STORAGE_KEYS=("storageClass" "data" "cache" "db" "logsSizeLimit")
+# richdocuments heeft in de app store een release voor Nextcloud 31 t/m 35
+# (12.0.4 voor 35, 9.2.5 voor 32; gecontroleerd op 2026-12-28) en nog geen
+# voor 36. De hook installeert de release die bij de draaiende Nextcloud past.
+DOCUMENT_SERVER_NC_MIN=31
+DOCUMENT_SERVER_NC_MAX=35
 
 # Sleutels onder een pad toetsen aan een allowlist.
 check_allowed_keys() {
@@ -648,22 +652,27 @@ check_allowed_keys() {
     return $has_error
 }
 
-# Validate tenant.components.documentServer (Nextcloud Office, Euro-Office)
+# Validate tenant.components.documentServer (Nextcloud Office, Collabora Online)
 #
 # Twee kanten lezen deze sleutel: de ApplicationSet
-# nextcloud-tenant-document-server (de server zelf) en nextcloud-tenants
-# (eurooffice.config.php, de JWT-mount en een trusted domain). Zie
-# docs/DOCUMENT-SERVER.md.
+# nextcloud-tenant-document-server (de server zelf en de ConfigMap met de
+# allowlist) en nextcloud-tenants (de env voor de hook, die richdocuments
+# instelt, en een trusted domain). Zie docs/DOCUMENT-SERVER.md.
 validate_document_server() {
     local file="$1"
     local base='.tenant.components.documentServer'
     local has_error=0
 
+    if [ "$(yq eval '.tenant.apps.versions.richdocuments | type' "$file" 2>/dev/null)" != "!!null" ]; then
+        log_error "$file: tenant.apps.versions.richdocuments: richdocuments komt uit de app store. Een pin haalt een release van ConductionNL/richdocuments, en die bestaat niet."
+        has_error=1
+    fi
+
     if [ "$(yq eval '.tenant.components | type' "$file" 2>/dev/null)" = "!!null" ]; then
-        if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then
-            log_warning "$file: eurooffice staat in tenant.apps.enabled zonder tenant.components.documentServer. De app krijgt dan geen document server en geen instellingen."
+        if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'richdocuments'; then
+            log_warning "$file: richdocuments staat in tenant.apps.enabled zonder tenant.components.documentServer. De app krijgt dan geen Collabora-server en geen instellingen."
         fi
-        return 0
+        return $has_error
     fi
     check_allowed_keys "$file" '.tenant.components' 'tenant.components' "${COMPONENT_KEYS[@]}" || has_error=1
 
@@ -698,7 +707,7 @@ validate_document_server() {
     # demo-tenants; per tenant valt er niets aan te zetten.
     if [ "$mode" = "shared" ]; then
         local k
-        for k in host imageTag resources storage; do
+        for k in host imageTag resources; do
             if [ "$(yq eval "$base.$k | type" "$file" 2>/dev/null)" != "!!null" ]; then
                 log_error "$file: tenant.components.documentServer.$k geldt alleen voor mode: dedicated. De gedeelde demo-server wordt in argo/apps/platform-demo-office.yaml ingesteld."
                 has_error=1
@@ -706,18 +715,22 @@ validate_document_server() {
         done
     fi
 
-    if ! yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then
-        log_error "$file: tenant.components.documentServer staat aan, maar eurooffice staat niet in tenant.apps.enabled. Zonder de app gebruikt Nextcloud de server niet."
+    if ! yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'richdocuments'; then
+        log_error "$file: tenant.components.documentServer staat aan, maar richdocuments staat niet in tenant.apps.enabled. Zonder de app gebruikt Nextcloud de server niet."
+        has_error=1
+    fi
+    if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then
+        log_error "$file: eurooffice staat in tenant.apps.enabled naast tenant.components.documentServer. Nextcloud Office is hier Collabora (richdocuments); twee office-apps openen dezelfde bestandstypen."
         has_error=1
     fi
 
-    # eurooffice 11.x vraagt Nextcloud 33 t/m 36. De vloot-default
-    # (values/common.yaml) is 32, dus de tenant moet zijn image zelf zetten.
+    # Zonder image.tag geldt de vloot-default uit values/common.yaml.
     local tag major
     tag=$(yq eval '.image.tag // ""' "$file" 2>/dev/null)
+    [ -z "$tag" ] && tag=$(yq eval '.image.tag // ""' "${REPO_ROOT}/values/common.yaml" 2>/dev/null)
     major="${tag%%.*}"
-    if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt 33 ] || [ "$major" -gt 36 ]; then
-        log_error "$file: tenant.components.documentServer vraagt Nextcloud 33 t/m 36 (eurooffice 11.x), maar image.tag is '${tag:-niet gezet, dus de vloot-default}'. Zet bv. image.tag: \"35.0.3-fpm\"."
+    if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt "$DOCUMENT_SERVER_NC_MIN" ] || [ "$major" -gt "$DOCUMENT_SERVER_NC_MAX" ]; then
+        log_error "$file: tenant.components.documentServer vraagt Nextcloud ${DOCUMENT_SERVER_NC_MIN} t/m ${DOCUMENT_SERVER_NC_MAX} (daarvoor heeft richdocuments een release in de app store), maar image.tag is '${tag:-niet te lezen}'."
         has_error=1
     fi
 
@@ -730,38 +743,27 @@ validate_document_server() {
 
     local image_tag
     image_tag=$(yq eval "$base.imageTag // \"\"" "$file" 2>/dev/null)
-    if [ -n "$image_tag" ] && ! [[ "$image_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        log_error "$file: tenant.components.documentServer.imageTag '$image_tag' is geen vaste versie. Euro-Office-tags dragen een v, bv. v9.3.8."
+    if [ -n "$image_tag" ] && ! [[ "$image_tag" =~ ^[0-9]+(\.[0-9]+){4}@sha256:[0-9a-f]{64}$ ]]; then
+        log_error "$file: tenant.components.documentServer.imageTag '$image_tag' is geen vaste versie met digest. Gebruik de tag van collabora/code plus de digest van de manifest list, bv. 26.04.7.1.1@sha256:<64 hex>."
         has_error=1
     fi
 
-    local sub type
-    for sub in resources storage; do
-        type=$(yq eval "$base.$sub | type" "$file" 2>/dev/null)
-        [ "$type" = "!!null" ] && continue
+    local type
+    type=$(yq eval "$base.resources | type" "$file" 2>/dev/null)
+    if [ "$type" != "!!null" ]; then
         if [ "$type" != "!!map" ]; then
-            log_error "$file: tenant.components.documentServer.$sub moet een map zijn."
+            log_error "$file: tenant.components.documentServer.resources moet een map zijn."
             has_error=1
-            continue
-        fi
-        if [ "$sub" = "resources" ]; then
-            check_allowed_keys "$file" "$base.resources" 'tenant.components.documentServer.resources' "${DOCUMENT_SERVER_RESOURCE_KEYS[@]}" || has_error=1
         else
-            check_allowed_keys "$file" "$base.storage" 'tenant.components.documentServer.storage' "${DOCUMENT_SERVER_STORAGE_KEYS[@]}" || has_error=1
+            check_allowed_keys "$file" "$base.resources" 'tenant.components.documentServer.resources' "${DOCUMENT_SERVER_RESOURCE_KEYS[@]}" || has_error=1
         fi
-    done
+    fi
 
-    # Onder de 4 GB loopt de converter vast (Euro-Office-documentatie).
     local mem
     mem=$(yq eval "$base.resources.limits.memory // \"\"" "$file" 2>/dev/null)
-    if [ -n "$mem" ]; then
-        if ! [[ "$mem" =~ ^[0-9]+(Mi|Gi)$ ]]; then
-            log_error "$file: tenant.components.documentServer.resources.limits.memory '$mem' moet in Mi of Gi (bv. 4Gi)."
-            has_error=1
-        elif { [[ "$mem" == *Gi ]] && [ "${mem%Gi}" -lt 4 ]; } || { [[ "$mem" == *Mi ]] && [ "${mem%Mi}" -lt 4096 ]; }; then
-            log_error "$file: tenant.components.documentServer.resources.limits.memory '$mem' is minder dan 4Gi; daaronder loopt de document server vast."
-            has_error=1
-        fi
+    if [ -n "$mem" ] && ! [[ "$mem" =~ ^[0-9]+(Mi|Gi)$ ]]; then
+        log_error "$file: tenant.components.documentServer.resources.limits.memory '$mem' moet in Mi of Gi (bv. 2Gi)."
+        has_error=1
     fi
 
     return $has_error

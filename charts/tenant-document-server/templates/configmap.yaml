@@ -1,0 +1,19 @@
+{{- if and .Values.documentServer.enabled .Values.documentServer.tenantConfig }}
+{{- include "document-server.guard" . }}
+{{- include "document-server.allowlistGuard" . }}
+# Voor de Nextcloud in deze namespace: de adressen waarvandaan Collabora de
+# WOPI-endpoints mag aanroepen. nextcloud-tenants geeft wopi_allowlist als
+# env RICHDOCUMENTS_WOPI_ALLOWLIST aan de pod (configMapKeyRef, optional); de
+# conduction-apps-hook zet hem met occ in richdocuments. Env wordt bij de start
+# van de container gelezen: na een wijziging herstart Nextcloud pas bij de
+# volgende rollout.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: richdocuments-wopi
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+data:
+  wopi_allowlist: {{ join "," .Values.wopiAllowlist.cidrs | quote }}
+{{- end }}

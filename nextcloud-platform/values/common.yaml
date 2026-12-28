@@ -355,6 +355,18 @@ nextcloud:
   #                             tenant pins something)
   #   OPENCATALOGI_VERSION, OPENCONNECTOR_VERSION, OPENREGISTER_VERSION
   #                             legacy pins, still honoured and still win
+  #   RICHDOCUMENTS_WOPI_URL, RICHDOCUMENTS_PUBLIC_WOPI_URL,
+  #   RICHDOCUMENTS_WOPI_CALLBACK_URL, RICHDOCUMENTS_WOPI_ALLOWLIST
+  #                             Nextcloud Office (tenant.components.documentServer;
+  #                             only set for such a tenant). Written with
+  #                             `occ config:app:set richdocuments` as wopi_url,
+  #                             public_wopi_url, wopi_callback_url and
+  #                             wopi_allowlist, plus disable_certificate_verification
+  #                             set to no. All four or nothing: a missing value
+  #                             (the allowlist ConfigMap is not there yet) is an
+  #                             ERROR and sets nothing. Part of the state key, so
+  #                             a changed value reruns the hook; a tenant without
+  #                             them keeps its old state key.
   #
   # A pinned app comes from
   #   https://github.com/ConductionNL/<id>/releases/download/v<ver>/<id>-<ver>.tar.gz
@@ -460,6 +472,16 @@ nextcloud:
         esac
       done
       if [ -n "$EXTRA_PINS" ]; then DESIRED_STATE="${DESIRED_STATE};PINS=${EXTRA_PINS}"; fi
+
+      # Nextcloud Office: <app-config key>:<env var>, in the order they are set
+      # (the allowlist first, so the URLs never apply without it).
+      RD_KEYS="wopi_allowlist:RICHDOCUMENTS_WOPI_ALLOWLIST wopi_url:RICHDOCUMENTS_WOPI_URL public_wopi_url:RICHDOCUMENTS_PUBLIC_WOPI_URL wopi_callback_url:RICHDOCUMENTS_WOPI_CALLBACK_URL"
+      RD_STATE=""
+      for rd_pair in $RD_KEYS; do
+        rd_var="${rd_pair#*:}"
+        if [ -n "${!rd_var-}" ]; then RD_STATE="${RD_STATE:+$RD_STATE|}${rd_pair%%:*}=${!rd_var}"; fi
+      done
+      if [ -n "$RD_STATE" ]; then DESIRED_STATE="${DESIRED_STATE};RICHDOCUMENTS=${RD_STATE}"; fi
 
       CURRENT_STATE="$(cat "$STATE_FILE" 2>/dev/null || true)"
       if [ "$FAILED" -eq 0 ] && [ "$CURRENT_STATE" = "$DESIRED_STATE" ]; then
@@ -797,6 +819,52 @@ nextcloud:
       for app in $APPS; do
         install_app "$app"
       done
+
+      # Nextcloud Office: point richdocuments at the Collabora server. Runs only
+      # when the env above is set, and refuses half a configuration.
+      configure_richdocuments() {
+        local rd_pair rd_key rd_var rd_val missing="" cidr
+        [ -n "$RD_STATE" ] || return 0
+        for rd_pair in $RD_KEYS; do
+          rd_var="${rd_pair#*:}"
+          [ -n "${!rd_var-}" ] || missing="${missing:+$missing }$rd_var"
+        done
+        if [ -n "$missing" ]; then
+          fail "richdocuments: $missing not set; Nextcloud Office not configured (is the ConfigMap richdocuments-wopi there? see docs/DOCUMENT-SERVER.md)"
+          return 0
+        fi
+        for cidr in $(echo "$RICHDOCUMENTS_WOPI_ALLOWLIST" | tr ',' ' '); do
+          if ! [[ "$cidr" =~ ^([0-9]{1,3}[.]){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || [[ "$cidr" == */0 ]]; then
+            fail "richdocuments: wopi_allowlist entry '$cidr' is not an IPv4 CIDR narrower than /0; Nextcloud Office not configured"
+            return 0
+          fi
+        done
+        for rd_var in RICHDOCUMENTS_WOPI_URL RICHDOCUMENTS_PUBLIC_WOPI_URL RICHDOCUMENTS_WOPI_CALLBACK_URL; do
+          if ! [[ "${!rd_var}" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            fail "richdocuments: $rd_var '${!rd_var}' is not a URL like https://host[:port]; Nextcloud Office not configured"
+            return 0
+          fi
+        done
+        case " $APPS " in
+          *" richdocuments "*) ;;
+          *) fail "richdocuments: Office settings given but richdocuments is not in CONDUCTION_APPS"; return 0 ;;
+        esac
+        if [ -z "$(installed_version richdocuments)" ]; then
+          fail "richdocuments: the app is not enabled; Nextcloud Office not configured"
+          return 0
+        fi
+        for rd_pair in $RD_KEYS disable_certificate_verification:; do
+          rd_key="${rd_pair%%:*}"
+          rd_var="${rd_pair#*:}"
+          if [ -n "$rd_var" ]; then rd_val="${!rd_var}"; else rd_val="no"; fi
+          if ! php occ config:app:set richdocuments "$rd_key" --value="$rd_val" >>"$LOG" 2>&1; then
+            fail "richdocuments: occ config:app:set richdocuments $rd_key failed"
+            return 0
+          fi
+          log "richdocuments: $rd_key set to $rd_val"
+        done
+      }
+      configure_richdocuments
 
       if [ "$CHANGED" -eq 1 ]; then
         log "Running database maintenance..."
