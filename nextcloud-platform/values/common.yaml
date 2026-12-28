@@ -362,11 +362,21 @@ nextcloud:
   #                             `occ config:app:set richdocuments` as wopi_url,
   #                             public_wopi_url, wopi_callback_url and
   #                             wopi_allowlist, plus disable_certificate_verification
-  #                             set to no. All four or nothing: a missing value
-  #                             (the allowlist ConfigMap is not there yet) is an
-  #                             ERROR and sets nothing. Part of the state key, so
-  #                             a changed value reruns the hook; a tenant without
-  #                             them keeps its old state key.
+  #                             set to no; the host of the callback URL is added
+  #                             to trusted_domains (at the next free index, once).
+  #                             All four are checked before anything is written:
+  #                             a missing value (the allowlist ConfigMap is not
+  #                             there yet), an allowlist entry that is not an
+  #                             IPv4 CIDR from /8 to /32, or a public URL that is
+  #                             not https is an ERROR and sets nothing. A failing
+  #                             occ call midway leaves the keys before it set; the
+  #                             state is then not written and the next start sets
+  #                             all of them again. Part of the state key, so a
+  #                             changed value reruns the hook; a tenant without
+  #                             them keeps its old state key. When they disappear
+  #                             (Office switched off), the hook deletes the keys
+  #                             and the trusted domain, and disables richdocuments
+  #                             if it also left CONDUCTION_APPS.
   #
   # A pinned app comes from
   #   https://github.com/ConductionNL/<id>/releases/download/v<ver>/<id>-<ver>.tar.gz
@@ -820,11 +830,99 @@ nextcloud:
         install_app "$app"
       done
 
-      # Nextcloud Office: point richdocuments at the Collabora server. Runs only
-      # when the env above is set, and refuses half a configuration.
+      # Nextcloud Office: point richdocuments at the Collabora server, or clean
+      # up after it. Every value is checked before anything is written. The
+      # keys are then set one by one, the allowlist first; when an occ call
+      # fails midway, the keys before it stay set, the state is not written
+      # and the next start sets them all again.
+      RD_CIDR_RE='^[0-9]{1,3}([.][0-9]{1,3}){3}/[0-9]{1,2}$'
+      RD_APP_KEYS="wopi_allowlist wopi_url public_wopi_url wopi_callback_url disable_certificate_verification"
+      # An IPv4 CIDR without whitespace, octets up to 255, first octet not 0,
+      # prefix /8 to /32: the same rule as the chart guard.
+      rd_valid_cidr() {
+        local cidr="$1" octet prefix
+        local -a octets
+        [[ "$cidr" =~ $RD_CIDR_RE ]] || return 1
+        prefix=$((10#${cidr#*/}))
+        [ "$prefix" -ge 8 ] && [ "$prefix" -le 32 ] || return 1
+        IFS=. read -r -a octets <<< "${cidr%/*}"
+        for octet in "${octets[@]}"; do [ $((10#$octet)) -le 255 ] || return 1; done
+        [ $((10#${octets[0]})) -ne 0 ]
+      }
+      # The host of http(s)://host[:port].
+      rd_url_host() { local u="${1#*://}"; echo "${u%%:*}"; }
+      # trusted_domains as "<index> <domain>" lines. occ prints a list as a
+      # JSON array and an array with gaps as a JSON object.
+      rd_trusted_pairs() {
+        local json v i=0
+        json="$(php occ config:system:get trusted_domains --output=json 2>>"$LOG")" || return 0
+        case "$json" in
+          \[*)
+            for v in $(grep -oE '"[^"]*"' <<< "$json"); do echo "$i ${v//\"/}"; i=$((i + 1)); done
+            ;;
+          \{*)
+            grep -oE '"[0-9]+":"[^"]*"' <<< "$json" | sed -E 's/^"([0-9]+)":"(.*)"$/\1 \2/'
+            ;;
+        esac
+      }
+      rd_trusted_add() {
+        local pairs idx next=0
+        pairs="$(rd_trusted_pairs)"
+        if awk -v d="$1" '$2 == d { f = 1 } END { exit !f }' <<< "$pairs"; then return 0; fi
+        while read -r idx _; do
+          [ -n "$idx" ] && [ "$idx" -ge "$next" ] && next=$((idx + 1))
+        done <<< "$pairs"
+        php occ config:system:set trusted_domains "$next" --value="$1" >>"$LOG" 2>&1 || return 1
+        log "richdocuments: trusted domain $1 added at index $next"
+      }
+      rd_trusted_remove() {
+        local idx
+        idx="$(rd_trusted_pairs | awk -v d="$1" '$2 == d { print $1; exit }')"
+        [ -n "$idx" ] || return 0
+        php occ config:system:delete trusted_domains "$idx" >>"$LOG" 2>&1 || return 1
+        log "richdocuments: trusted domain $1 removed (index $idx)"
+      }
+      # Office switched off: the previous state had RICHDOCUMENTS, the env is
+      # gone. Remove the keys and the internal trusted domain; disable the
+      # app when it also left CONDUCTION_APPS.
+      unconfigure_richdocuments() {
+        local prev rd_pair prev_callback="" rd_key
+        prev="${CURRENT_STATE#*;RICHDOCUMENTS=}"
+        prev="${prev%%;*}"
+        for rd_pair in ${prev//|/ }; do
+          case "$rd_pair" in wopi_callback_url=*) prev_callback="${rd_pair#wopi_callback_url=}" ;; esac
+        done
+        for rd_key in $RD_APP_KEYS; do
+          if ! php occ config:app:delete richdocuments "$rd_key" >>"$LOG" 2>&1; then
+            fail "richdocuments: occ config:app:delete richdocuments $rd_key failed"
+            return 0
+          fi
+        done
+        log "richdocuments: Office settings removed"
+        if [ -n "$prev_callback" ] && ! rd_trusted_remove "$(rd_url_host "$prev_callback")"; then
+          fail "richdocuments: could not remove trusted domain $(rd_url_host "$prev_callback")"
+          return 0
+        fi
+        case " $APPS " in
+          *" richdocuments "*) log "WARNING: richdocuments stays enabled without a document server (still in CONDUCTION_APPS)" ;;
+          *)
+            if [ -n "$(installed_version richdocuments)" ]; then
+              if php occ app:disable richdocuments >>"$LOG" 2>&1; then
+                log "richdocuments: disabled (Office switched off)"
+              else
+                fail "richdocuments: occ app:disable richdocuments failed"
+              fi
+            fi
+            ;;
+        esac
+      }
       configure_richdocuments() {
         local rd_pair rd_key rd_var rd_val missing="" cidr
-        [ -n "$RD_STATE" ] || return 0
+        local -a cidrs
+        if [ -z "$RD_STATE" ]; then
+          case "$CURRENT_STATE" in *";RICHDOCUMENTS="*) unconfigure_richdocuments ;; esac
+          return 0
+        fi
         for rd_pair in $RD_KEYS; do
           rd_var="${rd_pair#*:}"
           [ -n "${!rd_var-}" ] || missing="${missing:+$missing }$rd_var"
@@ -833,15 +931,24 @@ nextcloud:
           fail "richdocuments: $missing not set; Nextcloud Office not configured (is the ConfigMap richdocuments-wopi there? see docs/DOCUMENT-SERVER.md)"
           return 0
         fi
-        for cidr in $(echo "$RICHDOCUMENTS_WOPI_ALLOWLIST" | tr ',' ' '); do
-          if ! [[ "$cidr" =~ ^([0-9]{1,3}[.]){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]] || [[ "$cidr" == */0 ]]; then
-            fail "richdocuments: wopi_allowlist entry '$cidr' is not an IPv4 CIDR narrower than /0; Nextcloud Office not configured"
+        if ! [[ "$RICHDOCUMENTS_WOPI_ALLOWLIST" =~ ^[^,]+(,[^,]+)*$ ]]; then
+          fail "richdocuments: wopi_allowlist '$RICHDOCUMENTS_WOPI_ALLOWLIST' has an empty entry; Nextcloud Office not configured"
+          return 0
+        fi
+        IFS=, read -r -a cidrs <<< "$RICHDOCUMENTS_WOPI_ALLOWLIST"
+        for cidr in "${cidrs[@]}"; do
+          if ! rd_valid_cidr "$cidr"; then
+            fail "richdocuments: wopi_allowlist entry '$cidr' is not an IPv4 CIDR from /8 to /32 (no whitespace, octets up to 255); Nextcloud Office not configured"
             return 0
           fi
         done
-        for rd_var in RICHDOCUMENTS_WOPI_URL RICHDOCUMENTS_PUBLIC_WOPI_URL RICHDOCUMENTS_WOPI_CALLBACK_URL; do
+        if ! [[ "$RICHDOCUMENTS_PUBLIC_WOPI_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+          fail "richdocuments: RICHDOCUMENTS_PUBLIC_WOPI_URL '$RICHDOCUMENTS_PUBLIC_WOPI_URL' is not a URL like https://host[:port]; Nextcloud Office not configured"
+          return 0
+        fi
+        for rd_var in RICHDOCUMENTS_WOPI_URL RICHDOCUMENTS_WOPI_CALLBACK_URL; do
           if ! [[ "${!rd_var}" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-            fail "richdocuments: $rd_var '${!rd_var}' is not a URL like https://host[:port]; Nextcloud Office not configured"
+            fail "richdocuments: $rd_var '${!rd_var}' is not a URL like http://host[:port]; Nextcloud Office not configured"
             return 0
           fi
         done
@@ -851,6 +958,10 @@ nextcloud:
         esac
         if [ -z "$(installed_version richdocuments)" ]; then
           fail "richdocuments: the app is not enabled; Nextcloud Office not configured"
+          return 0
+        fi
+        if ! rd_trusted_add "$(rd_url_host "$RICHDOCUMENTS_WOPI_CALLBACK_URL")"; then
+          fail "richdocuments: could not add trusted domain $(rd_url_host "$RICHDOCUMENTS_WOPI_CALLBACK_URL"); Nextcloud Office not configured"
           return 0
         fi
         for rd_pair in $RD_KEYS disable_certificate_verification:; do
