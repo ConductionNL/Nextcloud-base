@@ -4,9 +4,10 @@
 # Ingang voor de browser (richdocuments public_wopi_url). Eigen host met een
 # eigen Let's Encrypt-certificaat via HTTP-01, net als de Nextcloud-Ingress.
 # De editor gebruikt websockets; ingress-nginx geeft die door, de lange
-# timeouts houden een open document in leven. upstream-hash-by houdt alle
-# verzoeken voor één document (zelfde WOPISrc) bij dezelfde pod, ook tijdens
-# een update.
+# timeouts houden een open document in leven. upstream-hash-by stuurt alle
+# verzoeken voor één document (zelfde WOPISrc) naar dezelfde pod. Bij één
+# replica en strategy Recreate is er altijd maar één pod; de annotatie telt
+# pas als er ooit meer replica's komen.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

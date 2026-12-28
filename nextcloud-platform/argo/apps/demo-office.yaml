@@ -1,0 +1,61 @@
+---
+# Eén gedeelde Collabora Online-server voor DEMO-tenants
+# (tenant.components.documentServer.mode: shared). Zie docs/DOCUMENT-SERVER.md,
+# "Gedeeld voor demo-tenants".
+#
+# Draait in de namespace platform-demo (valt onder `*-demo` in het AppProject
+# nextcloud-platform), op https://office.demo.commonground.nu. Alleen de
+# Nextclouds in wopiHosts mogen hem gebruiken (Collabora alias groups); er is
+# geen gedeelde sleutel. Nooit voor een klant-tenant: die krijgt
+# mode: dedicated.
+#
+# De values staan niet hier maar in
+# charts/tenant-document-server/values-demo-office.yaml, op `release`, net als
+# de chart en de tenantbestanden. Een demo-tenant erbij is dan een regel in
+# wopiHosts in dezelfde PR als het tenantbestand; beide gaan live bij dezelfde
+# promotie, zonder handmatige sync van nextcloud-platform-bootstrap.
+#
+# Deze Application zelf komt met een handmatige sync van
+# nextcloud-platform-bootstrap (die leest argo/ van HEAD). Tot de chart op
+# `release` staat geeft hij een ComparisonError; promoveer dus eerst en sync
+# bootstrap daarna.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo-office
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: nextcloud-platform
+    nextcloud.platform/component: document-server
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: nextcloud-platform
+  source:
+    repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+    targetRevision: release
+    path: charts/tenant-document-server
+    helm:
+      releaseName: "demo-office"
+      valueFiles:
+        - values-demo-office.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: platform-demo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    # Geen managedNamespaceMetadata: het label app.kubernetes.io/part-of:
+    # nextcloud-platform op de namespace laten de NetworkPolicies van Redis en
+    # PgBouncer toe, en Collabora heeft geen van beide nodig.
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m

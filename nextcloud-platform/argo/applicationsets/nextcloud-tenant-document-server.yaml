@@ -3,10 +3,18 @@
 # `nc-<tenant>`. Zie docs/DOCUMENT-SERVER.md.
 #
 # Wat het levert bij mode: dedicated: een Deployment met Collabora, een
-# Service, een Ingress op office.<tenant-host> en de ConfigMap
-# richdocuments-wopi (wopi_allowlist voor Nextcloud). Bij mode: shared alleen
-# die ConfigMap; de server is de gedeelde demo-server
-# (argo/apps/platform-demo-office.yaml).
+# Service, een Ingress op office.<tenant-host>, de ConfigMap
+# richdocuments-wopi (wopi_allowlist voor Nextcloud) en de Ingress die het
+# publieke WOPI-pad van de Nextcloud dichtzet. Bij mode: shared alleen die
+# ConfigMap en die Ingress; de server is de gedeelde demo-server
+# (argo/apps/demo-office.yaml).
+#
+# De allowlist komt uit de annotatie nextcloud.platform/pod-cidrs op Argo's
+# cluster-Secret voor in-cluster (label nextcloud.platform/document-server:
+# "true"), via de clusters-generator in de matrix hieronder. Er staat dus
+# geen clusteradres in deze repo. Zonder dat label levert de matrix niets op
+# (geen Application); zonder of met een lege annotatie wordt de lijst [] en
+# weigert de chart te renderen. Zie docs/DOCUMENT-SERVER.md, "De allowlist".
 # De Nextcloud-kant (app richdocuments, de URL's als env voor de hook, het
 # interne trusted domain) zet `nextcloud-tenants` op basis van dezelfde sleutel
 # in het tenantbestand.
@@ -19,8 +27,9 @@
 # matcht `In` niet.
 #
 # Uitzetten: `enabled: false`. Door `preserveResourcesOnDeletion: true` (zoals
-# de andere ApplicationSets) blijven de Deployment, de Service, de Ingress en
-# de ConfigMap dan staan; docs/DOCUMENT-SERVER.md beschrijft het opruimen.
+# de andere ApplicationSets) blijven de Deployment, de Services, de Ingresses
+# en de ConfigMap dan staan; docs/DOCUMENT-SERVER.md, "Uitzetten", beschrijft
+# wat de hook zelf opruimt en wat een mens doet.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -36,18 +45,24 @@ spec:
     preserveResourcesOnDeletion: true
 
   generators:
-    - git:
-        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
-        revision: release
-        files:
-          - path: "nextcloud-platform/values/tenants/tenant-*.yaml"
+    - matrix:
+        generators:
+          - clusters:
+              selector:
+                matchLabels:
+                  nextcloud.platform/document-server: "true"
+          - git:
+              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+              revision: release
+              files:
+                - path: "nextcloud-platform/values/tenants/tenant-*.yaml"
 
-      selector:
-        matchExpressions:
-          - key: tenant.components.documentServer.enabled
-            operator: In
-            values:
-              - "true"
+            selector:
+              matchExpressions:
+                - key: tenant.components.documentServer.enabled
+                  operator: In
+                  values:
+                    - "true"
 
   template:
     metadata:
@@ -88,14 +103,19 @@ spec:
             {{- $host := default $computedHost .tenant.hostname -}}
             {{- $ns := default .tenant.name .tenant.namespace -}}
             {{- $ds := .tenant.components.documentServer -}}
-            {{- $dsHost := default (printf "office.%s" $host) $ds.host }}
+            {{- $dsHost := default (printf "office.%s" $host) $ds.host -}}
+            {{- /* index en default: een ontbrekende annotatie wordt "", nooit nil, zodat splitList de hele ApplicationSet niet breekt. */ -}}
+            {{- $cidrs := default "" (index .metadata.annotations "nextcloud.platform/pod-cidrs") }}
             tenant:
               name: {{ $name | toJson }}
+            wopiAllowlist:
+              cidrs: {{ if $cidrs }}{{ splitList "," $cidrs | toJson }}{{ else }}[]{{ end }}
             documentServer:
               enabled: true
+              nextcloudHost: {{ $host | toJson }}
               {{- if eq (toString $ds.mode) "shared" }}
-              # Gedeelde demo-server (argo/apps/platform-demo-office.yaml):
-              # hier alleen de ConfigMap voor Nextcloud.
+              # Gedeelde demo-server (argo/apps/demo-office.yaml): hier alleen
+              # de ConfigMap en de WOPI-Ingress voor Nextcloud.
               server: false
               {{- else }}
               host: {{ $dsHost | toJson }}
@@ -121,6 +141,17 @@ spec:
           selfHeal: true
           allowEmpty: false
         syncOptions:
-          # De namespace bestaat al; die is van de tenant-Application.
+          # De namespace is van de tenant-Application nc-<tenant>.
           - CreateNamespace=false
           - PrunePropagationPolicy=foreground
+        # Sync waves ordenen geen Applications uit verschillende
+        # ApplicationSets: bij een nieuwe tenant kan deze Application syncen
+        # voor nc-<tenant> de namespace heeft gemaakt. Zonder retry blijft
+        # die eerste sync mislukt tot de volgende revisie. Zelfde waarden als
+        # nextcloud-tenants.
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m

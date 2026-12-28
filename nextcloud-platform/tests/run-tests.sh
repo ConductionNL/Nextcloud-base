@@ -11,7 +11,9 @@
 #                  ondubbelzinnig aan het geteste veld toe te schrijven is.
 #   <naam>.expect  óf de regel `PASS`, óf één of meer deelstrings die in de
 #                  foutuitvoer moeten voorkomen (één per regel, allemaal
-#                  vereist).
+#                  vereist). Regels na `PASS` zijn deelstrings die in de
+#                  uitvoer moeten staan terwijl de validatie slaagt, zoals een
+#                  waarschuwing.
 #
 # Waarom deelstrings en geen exacte uitvoer: de foutmeldingen bevatten paden en
 # allowlists die legitiem meebewegen. Vastpinnen op de exacte tekst maakt de
@@ -71,9 +73,20 @@ run_case() {
     [[ -n "${VERBOSE:-}" ]] && printf -- '--- %s (rc=%s)\n%s\n' "$name" "$rc" "$output"
 
     if [[ "$(head -1 "$expect")" == "PASS" ]]; then
-        if [[ $rc -eq 0 ]]; then
+        # Regels na PASS: deelstrings (bv. een waarschuwing) die in de uitvoer
+        # moeten staan, terwijl de validatie slaagt.
+        local warn_missing=() warn
+        while IFS= read -r warn; do
+            [[ -z "$warn" ]] && continue
+            grep -qF -- "$warn" <<<"$output" || warn_missing+=("$warn")
+        done < <(tail -n +2 "$expect")
+        if [[ $rc -eq 0 ]] && [[ ${#warn_missing[@]} -eq 0 ]]; then
             log_pass "$name"
             PASSED=$((PASSED + 1))
+        elif [[ $rc -eq 0 ]]; then
+            log_fail "$name — geldig, maar de uitvoer mist:"
+            printf '    %s\n' "${warn_missing[@]}" >&2
+            FAILED=$((FAILED + 1))
         else
             log_fail "$name — verwachtte geldig, kreeg fouten:"
             printf '%s\n' "$output" | grep -E '^ERROR' >&2 || true

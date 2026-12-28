@@ -146,8 +146,17 @@ echo "hook-tests OK"
 
 # Tests voor Nextcloud Office (tenant.components.documentServer): de chart
 # charts/tenant-document-server en de twee values-blokken die de sleutel lezen,
-# gerenderd met Helm. Draait niets tegen een cluster.
-nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
-echo "document-server-tests OK"
+# gerenderd met Helm. Draait niets tegen een cluster. Met origin/main (in CI
+# door fetch-depth 0) ook de vergelijking "tenants zonder de sleutel renderen
+# byte-gelijk aan main"; dat is een meting voor de merge, daarna is main de
+# werkboom zelf. Zonder origin/main meldt de suite SKIP.
+if git rev-parse --verify -q origin/main >/dev/null; then
+    BASE_REF=origin/main nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
+    echo "document-server-tests OK (BASE_REF=origin/main)"
+else
+    echo "SKIP document-server-tests: byte-gelijk aan main (geen origin/main)"
+    nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
+    echo "document-server-tests OK"
+fi
 
 echo "verify: OK"

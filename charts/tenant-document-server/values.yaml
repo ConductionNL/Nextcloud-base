@@ -1,7 +1,7 @@
 # Default values, overschreven via de inline values van de ApplicationSet
-# nextcloud-tenant-document-server en van argo/apps/platform-demo-office.yaml.
-# Rendert NIETS tenzij documentServer.enabled true is. Zie
-# docs/DOCUMENT-SERVER.md.
+# nextcloud-tenant-document-server en via values-demo-office.yaml (de
+# Application argo/apps/demo-office.yaml). Rendert NIETS tenzij
+# documentServer.enabled true is. Zie docs/DOCUMENT-SERVER.md.
 
 tenant:
   name: ""                 # tenant.name, ook de namespace
@@ -14,10 +14,17 @@ documentServer:
   # server (mode: shared).
   server: true
 
-  # true = de ConfigMap richdocuments-wopi voor de Nextcloud in deze
-  # namespace (met wopi_allowlist). De gedeelde server zelf heeft geen
+  # true = de kant van de Nextcloud in deze namespace: de ConfigMap
+  # richdocuments-wopi (wopi_allowlist) en de Ingress die het publieke
+  # WOPI-pad van die Nextcloud dichtzet. De gedeelde server zelf heeft geen
   # Nextcloud naast zich en zet dit uit.
   tenantConfig: true
+
+  # De publieke host van de Nextcloud in deze namespace. Alleen bij
+  # tenantConfig: daarop zet de chart /apps/richdocuments/wopi/ en
+  # /index.php/apps/richdocuments/wopi/ dicht, omdat Collabora Nextcloud via
+  # het interne adres aanroept (wopi_callback_url).
+  nextcloudHost: ""
 
   # Hostnaam waarop de browser de editor laadt (server_name). De
   # ApplicationSet zet hem op office.<tenant-host>, tenzij het tenantbestand
@@ -29,29 +36,38 @@ documentServer:
   #                                      terugbelt (wopi_callback_url)
   #     host: <tenant-host>             publieke host, waarop de browser de
   #                                      editor insluit (frame-ancestors)
-  # Leeg = de server vertrouwt geen enkele Nextcloud (alias_groups mode
-  # groups zonder groepen).
+  # Leeg = alias_groups mode groups zonder groepen. Gemeten op 26.04.7.1.1:
+  # coolwsd logt dan "all WOPI hosts will be denied" en weigert elke WOPISrc
+  # (docs/DOCUMENT-SERVER.md, "Gemeten").
   wopiHosts: []
 
   image:
     repository: docker.io/collabora/code
     # Tag plus digest van de manifest list (amd64 en arm64), gecontroleerd op
     # 2026-12-28 tegen registry-1.docker.io. Een opnieuw gepushte tag
-    # verandert hier niets.
+    # verandert hier niets. Een nieuwe tag: meet de punten onder "Gemeten" in
+    # docs/DOCUMENT-SERVER.md opnieuw.
     tag: "26.04.7.1.1@sha256:4bd55e0ce1d019bd491c661136c69eac51d8e2d0b273ce3d3da33f54f2fc798d"
     pullPolicy: IfNotPresent
 
   # Inschatting, niet gemeten. Requests staan bewust aan, anders dan de
   # Resource Policy voor bijzaken: dit is een interactieve dienst, en zonder
   # request zet Kubernetes de request gelijk aan de limit. coolwsd rekent zijn
-  # geheugenbudget uit de limit van de cgroup.
+  # geheugenbudget uit de limit van de cgroup. ephemeral-storage begrenst de
+  # schrijflaag van de container plus /tmp: daar staan de geopende documenten
+  # zolang ze open zijn. Boven de limit zet de kubelet de pod eruit.
   resources:
     requests:
       cpu: 250m
       memory: 512Mi
+      ephemeral-storage: 1Gi
     limits:
       cpu: "2"
       memory: 2Gi
+      ephemeral-storage: 4Gi
+
+  # Grootte van de emptyDir op /tmp.
+  tmpSizeLimit: 1Gi
 
   # Bij SIGTERM schrijft coolwsd open documenten terug naar Nextcloud voor
   # hij stopt.
@@ -61,11 +77,17 @@ documentServer:
     className: nginx
     clusterIssuer: letsencrypt-prod
 
-# PLATFORM VULT DIT IN, per cluster. De adressen waarvandaan Collabora de
-# WOPI-endpoints van Nextcloud aanroept: het pod-netwerk van het cluster
-# (de Collabora-pod heeft geen vast adres). Nextcloud weigert WOPI-verzoeken
-# van elk ander adres (richdocuments wopi_allowlist). Leeg, 0.0.0.0/0 of geen
-# IPv4-CIDR: de ConfigMap rendert niet, en de hook zet Nextcloud Office dan
-# niet aan (zie docs/DOCUMENT-SERVER.md).
+# De adressen waarvandaan Collabora de WOPI-endpoints van Nextcloud aanroept:
+# het pod-netwerk van het cluster (de Collabora-pod heeft geen vast adres).
+# Nextcloud weigert WOPI-verzoeken van elk ander adres (richdocuments
+# wopi_allowlist).
+#
+# Blijft hier leeg: er staat geen clusteradres in deze repo. De ApplicationSet
+# nextcloud-tenant-document-server vult hem uit de annotatie
+# nextcloud.platform/pod-cidrs op Argo's cluster-Secret voor in-cluster
+# (docs/DOCUMENT-SERVER.md, "De allowlist"). Leeg, een lege of witruimte
+# bevattende entry, een octet boven 255, een prefix korter dan /8 of geen
+# IPv4-CIDR: de chart rendert niet, en de hook zet Nextcloud Office dan niet
+# aan.
 wopiAllowlist:
   cidrs: []

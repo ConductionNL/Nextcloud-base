@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-10-22
+last_reviewed: 2026-12-28
 owner: info@conduction.nl
 ---
 
@@ -275,15 +275,30 @@ tenant:
 ```
 
 With `dedicated` the server answers on `office.<tenant host>` with its own
-certificate; set `host` to change that. With `shared` the tenant uses the one
-demo server on `office.demo.commonground.nu`: add the tenant to `wopiHosts` in
-`argo/apps/platform-demo-office.yaml` in the same PR (the test suite checks
-it), and never use it for a client. The install hook sets the richdocuments
-app config; it needs the platform-filled `wopiAllowlist.cidrs` in
-`charts/tenant-document-server/values.yaml`. Optional keys, defaults, what both
-ApplicationSets do with the key and how to switch it off again:
-`docs/DOCUMENT-SERVER.md`. On a tenant that is already installed, add the
-internal trusted domain by hand (same document, "Een bestaande tenant").
+certificate; set `host` to change that. A tenant on its own domain (not
+`*.commonground.nu`) must set `host` explicitly: that host needs a DNS record
+and a CAA record that allows Let's Encrypt at the owner of the domain. The
+validator refuses an office host that is already used by another tenant, by
+any tenant's Nextcloud or by the demo server.
+
+With `shared` the tenant uses the one demo server on
+`office.demo.commonground.nu`: add the tenant to `wopiHosts` in
+`charts/tenant-document-server/values-demo-office.yaml` in the same PR (the
+test suite checks it), and never use it for a client. That file is outside
+`values/tenants/`, so `classify-change.sh` labels the PR `platform`, with the
+merge window that goes with it. It is read from `release`, like the tenant
+file, so both go live at the same promotion; no manual bootstrap sync is
+needed.
+
+The install hook sets the richdocuments app config and adds the internal
+trusted domain, also on a tenant that is already installed. The allowlist
+comes from the annotation `nextcloud.platform/pod-cidrs` on Argo's in-cluster
+cluster Secret, which the platform sets once per cluster; no address goes into
+this repository. After the first sync of `nc-<tenant>-document-server`,
+restart Nextcloud once (`kubectl -n <tenant> rollout restart
+deploy/nextcloud`), because the allowlist reaches the pod as env. Optional
+keys, defaults, what both ApplicationSets do with the key and how to switch it
+off again: `docs/DOCUMENT-SERVER.md`.
 
 ### 2. NetworkPolicies — no action needed
 

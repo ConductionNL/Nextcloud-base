@@ -18,6 +18,16 @@
 # Met BASE_REF=<git-ref> rendert de suite ook het values-blok van
 # nextcloud-tenants voor elk tenantbestand op die ref en op de werkboom, en
 # eist dat tenants zonder documentServer byte voor byte gelijk blijven.
+# scripts/verify.sh zet BASE_REF=origin/main als die ref er is (in CI met
+# fetch-depth 0). Dat is een meting voor de merge: na de merge is origin/main
+# de werkboom zelf en zegt de vergelijking niets meer. Zonder BASE_REF meldt
+# de suite SKIP.
+#
+# De matrix met de clusters-generator in nextcloud-tenant-document-server
+# modelleert de suite door .metadata.annotations naast .tenant in de invoer te
+# zetten, zoals Argo de parameters van beide generators samenvoegt. Of Argo
+# de matrix zo uitrekent, toetst `argocd appset generate` op het cluster; dat
+# draait deze suite niet.
 #
 # Writes: alleen in een eigen mktemp-map
 # Idempotent: ja
@@ -36,7 +46,9 @@ readonly CHART="${REPO_ROOT}/charts/tenant-document-server"
 readonly APPSET_DS="${SCRIPT_DIR}/../argo/applicationsets/nextcloud-tenant-document-server.yaml"
 readonly APPSET_NC="${SCRIPT_DIR}/../argo/applicationsets/nextcloud-tenants.yaml"
 readonly TENANTS_DIR="${SCRIPT_DIR}/../values/tenants"
-readonly DEMO_APP="${SCRIPT_DIR}/../argo/apps/platform-demo-office.yaml"
+readonly DEMO_APP="${SCRIPT_DIR}/../argo/apps/demo-office.yaml"
+readonly PROJECT="${SCRIPT_DIR}/../argo/projects/nextcloud-platform.yaml"
+readonly VALIDATOR="${SCRIPT_DIR}/../scripts/validate-values.sh"
 
 readonly RED='\033[0;31m'
 readonly GREEN='\033[0;32m'
@@ -86,15 +98,24 @@ pad_tenant() { # <tenantbestand> -> zelfde bestand met lege tussenmaps op stdout
         | .tenant.components.documentServer = (.tenant.components.documentServer // {})' "$1"
 }
 
-render_values() { # <appset-bestand> <yq-pad naar values> <tenantbestand> -> values op stdout
+# Een annotatie zoals op Argo's cluster-Secret, als parameter van de
+# clusters-generator. Adressen uit RFC 5737 (documentatie), geen echt cluster.
+TEST_CIDRS="192.0.2.0/24,198.51.100.0/24"
+render_values() { # <appset-bestand> <yq-pad naar values> <tenantbestand> [pod-cidrs|-] -> values op stdout
     local c="$WORK/appset-chart"
     rm -rf "$c" && mkdir -p "$c/templates"
     printf 'apiVersion: v2\nname: appset-values\nversion: 0.0.0\n' >"$c/Chart.yaml"
     { printf '{{- with .Values }}\n'; yq -r "$2" "$1"; printf '{{- end }}\n'; } >"$c/templates/values.yaml"
     pad_tenant "$3" >"$WORK/padded.yaml"
+    # "-": de cluster-Secret zonder de annotatie.
+    if [ "${4:--}" = "-" ]; then
+        yq -i '.metadata.annotations = {}' "$WORK/padded.yaml"
+    else
+        CIDRS="$4" yq -i '.metadata.annotations["nextcloud.platform/pod-cidrs"] = strenv(CIDRS)' "$WORK/padded.yaml"
+    fi
     helm template a "$c" -f "$WORK/padded.yaml" --show-only templates/values.yaml | sed '1,/^# Source:/d'
 }
-ds_values() { render_values "$APPSET_DS" '.spec.template.spec.source.helm.values' "$1"; }
+ds_values() { render_values "$APPSET_DS" '.spec.template.spec.source.helm.values' "$1" "${2-$TEST_CIDRS}"; }
 nc_values() { render_values "$APPSET_NC" '.spec.template.spec.sources[0].helm.values' "$1"; }
 
 # ---------------------------------------------------------------------------
@@ -102,12 +123,14 @@ nc_values() { render_values "$APPSET_NC" '.spec.template.spec.sources[0].helm.va
 # ---------------------------------------------------------------------------
 
 DIGEST_TAG="26.04.7.1.1@sha256:4bd55e0ce1d019bd491c661136c69eac51d8e2d0b273ce3d3da33f54f2fc798d"
-# Het platform vult wopiAllowlist.cidrs per cluster in; de tests geven er een.
-CIDR=(--set-json 'wopiAllowlist.cidrs=["100.96.0.0/11"]')
-ON=(--set documentServer.enabled=true --set tenant.name=officeeu-prod
-    --set documentServer.host=office.officeeu.commonground.nu
-    --set-json 'documentServer.wopiHosts=[{"namespace":"officeeu-prod","host":"officeeu.commonground.nu"}]'
-    "${CIDR[@]}")
+# Elk deel van de helm-argumenten een eigen array, zodat een case precies
+# kiest wat hij weglaat (geen index-slices).
+BASE=(--set documentServer.enabled=true --set tenant.name=officeeu-prod)
+HOST=(--set documentServer.host=office.officeeu.commonground.nu)
+NCHOST=(--set documentServer.nextcloudHost=officeeu.commonground.nu)
+WOPI=(--set-json 'documentServer.wopiHosts=[{"namespace":"officeeu-prod","host":"officeeu.commonground.nu"}]')
+CIDR=(--set-json 'wopiAllowlist.cidrs=["192.0.2.0/24"]')
+ON=("${BASE[@]}" "${HOST[@]}" "${NCHOST[@]}" "${WOPI[@]}" "${CIDR[@]}")
 sel() { yq "$1" "$2" | sed '/^$/d'; } # yq geeft per niet-gekozen document een lege regel
 expect_fail() { # <melding> <helm-args...>: helm template moet falen met die melding
     local needle="$1" err rc
@@ -116,7 +139,7 @@ expect_fail() { # <melding> <helm-args...>: helm template moet falen met die mel
     err="$(helm template t "$CHART" -n officeeu-prod "$@" 2>&1)"
     rc=$?
     set -e
-    check "exit niet 0" test "$rc" -ne 0
+    check "exit niet 0 ($needle)" test "$rc" -ne 0
     check "melding: $needle" grep -qF -- "$needle" <<<"$err"
 }
 
@@ -125,15 +148,16 @@ out="$(helm template t "$CHART" -n officeeu-prod)"
 check "lege render" test -z "${out//[[:space:]]/}"
 finish
 
-start "chart: aan rendert Collabora, Service, Ingress en de ConfigMap voor Nextcloud"
+start "chart: aan rendert Collabora, Service, Ingress, de ConfigMap en de WOPI-Ingress voor Nextcloud"
 helm template t "$CHART" -n officeeu-prod "${ON[@]}" >"$WORK/on.yaml"
 check "kubeconform -strict" kubeconform -strict -ignore-missing-schemas "$WORK/on.yaml" >/dev/null
 kinds="$(grep -E '^kind:' "$WORK/on.yaml" | sort | tr '\n' ' ')"
-check "kinds ($kinds)" test "$kinds" = "kind: ConfigMap kind: Deployment kind: Ingress kind: Service "
+check "kinds ($kinds)" test "$kinds" = "kind: ConfigMap kind: Deployment kind: Ingress kind: Ingress kind: Service kind: Service "
 yq 'select(.kind == "Deployment")' "$WORK/on.yaml" >"$WORK/on-dep.yaml"
 dep() { yq "$1" "$WORK/on-dep.yaml"; }
 envv() { dep ".spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value"; }
 check "één replica" test "$(dep '.spec.replicas')" = "1"
+check "strategy Recreate (nooit twee pods met hetzelfde document)" test "$(dep '.spec.strategy.type')" = "Recreate"
 check "image met tag en digest" test "$(dep '.spec.template.spec.containers[0].image')" = "docker.io/collabora/code:${DIGEST_TAG}"
 check "poort 9980" test "$(dep '.spec.template.spec.containers[0].ports[0].containerPort')" = "9980"
 check "TLS eindigt op de Ingress" test "$(dep '[.spec.template.spec.containers[0].args[]] | join(" ")' | grep -o -- '--o:ssl.enable=false --o:ssl.termination=true')" = "--o:ssl.enable=false --o:ssl.termination=true"
@@ -141,26 +165,44 @@ check "admin console uit" grep -qxF -- '--o:admin_console.enable=false' <(dep '.
 check "alias groups in mode groups" grep -qxF -- '--o:storage.wopi.alias_groups[@mode]=groups' <(dep '.spec.template.spec.containers[0].args[]')
 check "geen username of password" test -z "$(dep '.spec.template.spec.containers[0].env[] | select(.name == "username" or .name == "password") | .name')"
 check "server_name = host" test "$(envv server_name)" = "office.officeeu.commonground.nu"
-check "aliasgroup1: intern adres, publieke host als alias" test "$(envv aliasgroup1)" = 'http://nextcloud.officeeu-prod.svc.cluster.local:8080,https://officeeu\.commonground\.nu:443'
+check "aliasgroup1: intern adres, publieke host als alias, zonder regex-escapes" test "$(envv aliasgroup1)" = 'http://nextcloud.officeeu-prod.svc.cluster.local:8080,https://officeeu.commonground.nu:443'
 check "frame-ancestors met de publieke host" test "$(envv content_security_policy)" = "frame-ancestors https://officeeu.commonground.nu"
-check "startup en liveness op /livez, readiness op /readyz" test \
-    "$(dep '.spec.template.spec.containers[0] | [.startupProbe.httpGet.path, .livenessProbe.httpGet.path, .readinessProbe.httpGet.path] | join(" ")')" = "/livez /livez /readyz"
+check "startup, readiness en liveness op / (zoals de chart van Collabora)" test \
+    "$(dep '.spec.template.spec.containers[0] | [.startupProbe.httpGet.path, .readinessProbe.httpGet.path, .livenessProbe.httpGet.path] | join(" ")')" = "/ / /"
 check "startupProbe >= 120 s" test "$(dep '.spec.template.spec.containers[0].startupProbe | (.periodSeconds * .failureThreshold) >= 120')" = "true"
 check "restricted securityContext" test \
     "$(dep '.spec.template.spec | [.securityContext.runAsNonRoot, .containers[0].securityContext.allowPrivilegeEscalation, .containers[0].securityContext.privileged, (.containers[0].securityContext.capabilities.drop | join(","))] | map(tostring) | join(" ")')" = "true false false ALL"
+check "ephemeral-storage request en limit" test "$(dep '.spec.template.spec.containers[0].resources | .requests["ephemeral-storage"] + " " + .limits["ephemeral-storage"]')" = "1Gi 4Gi"
+check "/tmp met sizeLimit" test "$(dep '.spec.template.spec.volumes[] | select(.name == "tmp") | .emptyDir.sizeLimit')" = "1Gi"
 check "geen PVC" test -z "$(dep '.spec.template.spec.volumes[] | select(.persistentVolumeClaim) | .name')"
-check "Service op 9980" test "$(sel 'select(.kind == "Service") | .spec.ports[0].port' "$WORK/on.yaml")" = "9980"
-check "Ingress-host" test "$(sel 'select(.kind == "Ingress") | .spec.rules[0].host' "$WORK/on.yaml")" = "office.officeeu.commonground.nu"
-check "Ingress-TLS" test "$(sel 'select(.kind == "Ingress") | .spec.tls[0].hosts[0]' "$WORK/on.yaml")" = "office.officeeu.commonground.nu"
-check "Ingress houdt een document bij één pod" test "$(sel 'select(.kind == "Ingress") | .metadata.annotations["nginx.ingress.kubernetes.io/upstream-hash-by"]' "$WORK/on.yaml")" = '$arg_WOPISrc'
-check "ConfigMap richdocuments-wopi met de allowlist" test "$(sel 'select(.kind == "ConfigMap") | .metadata.name + " " + .data.wopi_allowlist' "$WORK/on.yaml")" = "richdocuments-wopi 100.96.0.0/11"
+check "Service op 9980" test "$(sel 'select(.kind == "Service" and .metadata.name == "collabora") | .spec.ports[0].port' "$WORK/on.yaml")" = "9980"
+check "Ingress-host" test "$(sel 'select(.kind == "Ingress" and .metadata.name == "collabora") | .spec.rules[0].host' "$WORK/on.yaml")" = "office.officeeu.commonground.nu"
+check "Ingress-TLS" test "$(sel 'select(.kind == "Ingress" and .metadata.name == "collabora") | .spec.tls[0].hosts[0]' "$WORK/on.yaml")" = "office.officeeu.commonground.nu"
+check "upstream-hash-by op WOPISrc" test "$(sel 'select(.kind == "Ingress" and .metadata.name == "collabora") | .metadata.annotations["nginx.ingress.kubernetes.io/upstream-hash-by"]' "$WORK/on.yaml")" = '$arg_WOPISrc'
+check "ConfigMap richdocuments-wopi met de allowlist" test "$(sel 'select(.kind == "ConfigMap") | .metadata.name + " " + .data.wopi_allowlist' "$WORK/on.yaml")" = "richdocuments-wopi 192.0.2.0/24"
+check "labels: component en tenant" test "$(sel 'select(.kind == "Deployment") | .metadata.labels["nextcloud.platform/component"] + " " + .metadata.labels["nextcloud.platform/tenant"]' "$WORK/on.yaml")" = "document-server officeeu-prod"
 check "geen JWT of ExternalSecret meer" not grep -qiE 'jwt|ExternalSecret' "$WORK/on.yaml"
 finish
 
-start "chart: zonder wopiHosts vertrouwt de server niemand"
-helm template t "$CHART" -n officeeu-prod --set documentServer.enabled=true --set tenant.name=officeeu-prod \
+start "chart: de WOPI-Ingress zet beide WOPI-paden van de Nextcloud-host dicht, naar een Service zonder pods"
+yq 'select(.metadata.name == "richdocuments-wopi-deny")' "$WORK/on.yaml" >"$WORK/deny.yaml"
+check "host = Nextcloud-host" test "$(sel 'select(.kind == "Ingress") | .spec.rules[0].host' "$WORK/deny.yaml")" = "officeeu.commonground.nu"
+check "paden" test "$(sel 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[] | .path + ":" + .pathType] | join(" ")' "$WORK/deny.yaml")" = \
+    "/apps/richdocuments/wopi:Prefix /index.php/apps/richdocuments/wopi:Prefix"
+check "backend is de deny-Service" test "$(sel 'select(.kind == "Ingress") | [.spec.rules[0].http.paths[].backend.service.name] | unique | join(" ")' "$WORK/deny.yaml")" = "richdocuments-wopi-deny"
+check "deny-Service zonder selector" test "$(sel 'select(.kind == "Service") | .spec.selector' "$WORK/deny.yaml")" = "null"
+check "geen eigen tls (het certificaat is van de Nextcloud-Ingress)" test "$(sel 'select(.kind == "Ingress") | .spec.tls' "$WORK/deny.yaml")" = "null"
+finish
+
+start "chart: zonder nextcloudHost rendert de tenant-kant niet (anders blijft het WOPI-pad open)"
+expect_fail 'documentServer.nextcloudHost "" is geen hostnaam' "${BASE[@]}" "${HOST[@]}" "${WOPI[@]}" "${CIDR[@]}"
+finish
+
+start "chart: zonder wopiHosts geen aliasgroup en geen CSP, wel mode groups (coolwsd weigert dan elke WOPISrc, gemeten)"
+helm template t "$CHART" -n officeeu-prod "${BASE[@]}" "${NCHOST[@]}" \
     --set documentServer.host=office.demo.commonground.nu "${CIDR[@]}" >"$WORK/none.yaml"
 check "geen aliasgroup" test -z "$(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name | test("^aliasgroup")) | .name' "$WORK/none.yaml")"
+check "geen content_security_policy" test -z "$(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "content_security_policy") | .name' "$WORK/none.yaml")"
 check "wel mode groups" grep -qF -- '--o:storage.wopi.alias_groups[@mode]=groups' "$WORK/none.yaml"
 finish
 
@@ -169,39 +211,63 @@ expect_fail 'geen vaste versie met digest' "${ON[@]}" --set documentServer.image
 expect_fail 'geen vaste versie met digest' "${ON[@]}" --set documentServer.image.tag=26.04.7.1.1
 finish
 
-start "chart: wopiAllowlist leeg, elk adres of geen CIDR rendert niet"
-ON_NOCIDR=("${ON[@]:0:8}")
+start "chart: wopiAllowlist leeg, te breed, met witruimte, octet > 255 of geen CIDR rendert niet"
+ON_NOCIDR=("${BASE[@]}" "${HOST[@]}" "${NCHOST[@]}" "${WOPI[@]}")
 expect_fail 'wopiAllowlist.cidrs is leeg' "${ON_NOCIDR[@]}"
-expect_fail 'dat is elk adres' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["0.0.0.0/0"]'
-expect_fail 'dat is elk adres' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["10.0.0.0/0"]'
-expect_fail 'verwacht een IPv4-CIDR' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["100.96.0.0"]'
-expect_fail 'verwacht een IPv4-CIDR' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["fd00::/8"]'
+expect_fail 'wopiAllowlist.cidrs is leeg' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=[]'
+expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["0.0.0.0/0"]'
+expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["203.0.113.0/1"]'
+expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["203.0.113.0/7"]'
+expect_fail 'een adres dat met 0 begint' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["0.0.0.1/8"]'
+expect_fail 'een octet is groter dan 255' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["999.1.1.1/8"]'
+expect_fail 'een octet is groter dan 255' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["192.0.2.256/24"]'
+expect_fail 'verwacht een IPv4-CIDR zonder witruimte' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["192.0.2.0"]'
+expect_fail 'verwacht een IPv4-CIDR zonder witruimte' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=[" 192.0.2.0/24"]'
+expect_fail 'verwacht een IPv4-CIDR zonder witruimte' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["192.0.2.0/24",""]'
+expect_fail 'verwacht een IPv4-CIDR zonder witruimte' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["fd00::/8"]'
 finish
 
-start "chart: values.yaml laat wopiAllowlist leeg (het platform vult hem in)"
+start "chart: values.yaml laat wopiAllowlist leeg (er staat geen clusteradres in git)"
 check "cidrs leeg in git" test "$(yq -o=json -I=0 '.wopiAllowlist.cidrs' "$CHART/values.yaml")" = "[]"
 finish
 
 start "chart: ongeldige wopiHosts renderen niet"
-expect_fail 'geen geldige hostnaam' "${ON[@]:0:6}" "${CIDR[@]}" --set-json 'documentServer.wopiHosts=[{"namespace":"officeeu-prod","host":"Office.EU"}]'
-expect_fail 'geen geldige namespace' "${ON[@]:0:6}" "${CIDR[@]}" --set-json 'documentServer.wopiHosts=[{"namespace":"Officeeu_prod","host":"officeeu.commonground.nu"}]'
+expect_fail 'geen geldige hostnaam' "${BASE[@]}" "${HOST[@]}" "${NCHOST[@]}" "${CIDR[@]}" --set-json 'documentServer.wopiHosts=[{"namespace":"officeeu-prod","host":"Office.EU"}]'
+expect_fail 'geen geldige namespace' "${BASE[@]}" "${HOST[@]}" "${NCHOST[@]}" "${CIDR[@]}" --set-json 'documentServer.wopiHosts=[{"namespace":"Officeeu_prod","host":"officeeu.commonground.nu"}]'
 finish
 
-start "chart: zonder server alleen de ConfigMap voor Nextcloud"
-helm template t "$CHART" -n officeeu-prod --set documentServer.enabled=true --set tenant.name=officeeu-prod \
+start "chart: zonder server alleen de ConfigMap en de WOPI-Ingress voor Nextcloud"
+helm template t "$CHART" -n officeeu-prod "${BASE[@]}" "${NCHOST[@]}" \
     --set documentServer.server=false "${CIDR[@]}" >"$WORK/shared.yaml"
 check "kubeconform" kubeconform -strict -ignore-missing-schemas "$WORK/shared.yaml" >/dev/null
-check "alleen een ConfigMap" test "$(grep -E '^kind:' "$WORK/shared.yaml" | tr '\n' ' ')" = "kind: ConfigMap "
-check "in de eigen namespace" test "$(sel 'select(.kind == "ConfigMap") | .metadata.namespace' "$WORK/shared.yaml")" = "officeeu-prod"
+check "kinds" test "$(grep -E '^kind:' "$WORK/shared.yaml" | sort | tr '\n' ' ')" = "kind: ConfigMap kind: Ingress kind: Service "
+check "geen Collabora" test -z "$(sel 'select(.metadata.name == "collabora") | .kind' "$WORK/shared.yaml")"
+check "in de eigen namespace" test "$(sel '.metadata.namespace' "$WORK/shared.yaml" | grep -vx -- '---' | sort -u)" = "officeeu-prod"
 finish
 
-start "demo-Application: gedeelde server zonder ConfigMap, zonder allowlist"
-yq -r '.spec.source.helm.values' "$DEMO_APP" >"$WORK/demo-values.yaml"
-helm template demo-office "$CHART" -n "$(yq '.spec.destination.namespace' "$DEMO_APP")" -f "$WORK/demo-values.yaml" >"$WORK/demo.yaml"
+start "demo-Application: values uit de chartmap, gedeelde server zonder tenant-kant"
+check "valueFiles" test "$(yq -o=json -I=0 '.spec.source.helm.valueFiles' "$DEMO_APP")" = '["values-demo-office.yaml"]'
+check "geen inline values" test "$(yq '.spec.source.helm.values' "$DEMO_APP")" = "null"
+DEMO_VALUES="$CHART/$(yq '.spec.source.helm.valueFiles[0]' "$DEMO_APP")"
+helm template demo-office "$CHART" -n "$(yq '.spec.destination.namespace' "$DEMO_APP")" -f "$DEMO_VALUES" >"$WORK/demo.yaml"
 check "kubeconform" kubeconform -strict -ignore-missing-schemas "$WORK/demo.yaml" >/dev/null
 kinds="$(grep -E '^kind:' "$WORK/demo.yaml" | sort | tr '\n' ' ')"
 check "kinds ($kinds)" test "$kinds" = "kind: Deployment kind: Ingress kind: Service "
-check "project staat de namespace toe (*-demo)" grep -qx -- '-demo' <<<"$(yq '.spec.destination.namespace' "$DEMO_APP" | grep -o -- '-demo$')"
+check "geen tenant-label, wel component" test "$(sel 'select(.kind == "Deployment") | .metadata.labels | (has("nextcloud.platform/tenant") | tostring) + " " + .["nextcloud.platform/component"]' "$WORK/demo.yaml")" = "false document-server"
+check "geen managedNamespaceMetadata (de namespace hoort niet bij Redis/PgBouncer)" test "$(yq '.spec.syncPolicy.managedNamespaceMetadata' "$DEMO_APP")" = "null"
+check "retry" test "$(yq '.spec.syncPolicy.retry.limit' "$DEMO_APP")" = "5"
+check "naam zonder platform-" test "$(yq '.metadata.name' "$DEMO_APP")" = "demo-office"
+finish
+
+start "demo-Application: het AppProject staat de namespace toe"
+demo_ns="$(yq '.spec.destination.namespace' "$DEMO_APP")"
+check "project" test "$(yq '.spec.project' "$DEMO_APP")" = "$(sel 'select(.kind == "AppProject") | .metadata.name' "$PROJECT")"
+allowed=0
+while read -r pattern; do
+    # shellcheck disable=SC2053 # het patroon is een glob, zoals in het AppProject
+    [[ "$demo_ns" == $pattern ]] && allowed=1
+done < <(sel 'select(.kind == "AppProject") | .spec.destinations[].namespace' "$PROJECT")
+check "$demo_ns valt onder een destination van het AppProject" test "$allowed" = "1"
 finish
 
 # Alle tenants met mode: shared en hun afgeleide host, als "namespace host".
@@ -225,14 +291,14 @@ shared_tenants() {
 
 start "demo-Application: wopiHosts noemt precies de tenants met mode: shared"
 want="$(shared_tenants)"
-have="$(yq -r '.documentServer.wopiHosts[] | .namespace + " " + .host' "$WORK/demo-values.yaml" | sort)"
+have="$(yq -r '.documentServer.wopiHosts[] | .namespace + " " + .host' "$DEMO_VALUES" | sort)"
 check "wopiHosts = tenants met mode: shared (verwacht: '${want//$'\n'/, }', staat er: '${have//$'\n'/, }')" test "$want" = "$have"
 n=0
 while read -r ns h; do
     [ -n "$ns" ] || continue
     n=$((n + 1))
     check "aliasgroup$n voor $ns" test "$(sel "select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"aliasgroup$n\") | .value" "$WORK/demo.yaml")" = \
-        "http://nextcloud.${ns}.svc.cluster.local:8080,https://${h//./\\.}:443"
+        "http://nextcloud.${ns}.svc.cluster.local:8080,https://${h}:443"
     check "frame-ancestors noemt $h" grep -qF "https://$h" <(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "content_security_policy") | .value' "$WORK/demo.yaml")
 done <<<"$have"
 finish
@@ -266,34 +332,64 @@ tenant:
           memory: 6Gi
 YAML
 
-start "appset document server: minimaal blok, afgeleide host en eigen alias group"
+start "appset document server: matrix van de cluster-Secret en de tenantbestanden, retry"
+check "clusters-generator op het label" test \
+    "$(yq '.spec.generators[0].matrix.generators[0].clusters.selector.matchLabels["nextcloud.platform/document-server"]' "$APPSET_DS")" = "true"
+check "git-generator op release" test "$(yq '.spec.generators[0].matrix.generators[1].git.revision' "$APPSET_DS")" = "release"
+check "selector-key" test "$(yq '.spec.generators[0].matrix.generators[1].selector.matchExpressions[0].key' "$APPSET_DS")" = "tenant.components.documentServer.enabled"
+check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].matrix.generators[1].selector.matchExpressions[0].values' "$APPSET_DS")" = '["true"]'
+check "retry zoals nextcloud-tenants" test "$(yq -o=json -I=0 '.spec.template.spec.syncPolicy.retry' "$APPSET_DS")" = "$(yq -o=json -I=0 '.spec.template.spec.syncPolicy.retry' "$APPSET_NC")"
+finish
+
+start "appset document server: de allowlist komt uit de annotatie"
 ds_values "$WORK/min.yaml" >"$WORK/v-min.yaml"
+check "cidrs uit nextcloud.platform/pod-cidrs" test "$(yq -o=json -I=0 '.wopiAllowlist.cidrs' "$WORK/v-min.yaml")" = '["192.0.2.0/24","198.51.100.0/24"]'
+helm template t "$CHART" -n officeeu-prod -f "$WORK/v-min.yaml" >"$WORK/m-min.yaml" || true # een renderfout telt hieronder als mis
+check "ConfigMap met beide" test "$(sel 'select(.kind == "ConfigMap") | .data.wopi_allowlist' "$WORK/m-min.yaml")" = "192.0.2.0/24,198.51.100.0/24"
+finish
+
+start "appset document server: zonder annotatie wordt de lijst [] en rendert de chart niet"
+ds_values "$WORK/min.yaml" - >"$WORK/v-noann.yaml"
+check "cidrs []" test "$(yq -o=json -I=0 '.wopiAllowlist.cidrs' "$WORK/v-noann.yaml")" = "[]"
+set +e
+err="$(helm template t "$CHART" -n officeeu-prod -f "$WORK/v-noann.yaml" 2>&1)"
+rc=$?
+set -e
+check "exit niet 0" test "$rc" -ne 0
+check "melding" grep -qF 'wopiAllowlist.cidrs is leeg' <<<"$err"
+finish
+
+start "appset document server: een lege of foute annotatie rendert ook niet"
+ds_values "$WORK/min.yaml" "" >"$WORK/v-empty.yaml"
+check "lege annotatie wordt []" test "$(yq -o=json -I=0 '.wopiAllowlist.cidrs' "$WORK/v-empty.yaml")" = "[]"
+ds_values "$WORK/min.yaml" "192.0.2.0/24, 198.51.100.0/24" >"$WORK/v-space.yaml"
+set +e
+err="$(helm template t "$CHART" -n officeeu-prod -f "$WORK/v-space.yaml" 2>&1)"
+rc=$?
+set -e
+check "witruimte na de komma: exit niet 0" test "$rc" -ne 0
+check "witruimte na de komma: melding" grep -qF 'zonder witruimte' <<<"$err"
+finish
+
+start "appset document server: minimaal blok, afgeleide host en eigen alias group"
 check "host office.<tenant-host>" test "$(yq .documentServer.host "$WORK/v-min.yaml")" = "office.officeeu.commonground.nu"
+check "nextcloudHost = tenant-host" test "$(yq .documentServer.nextcloudHost "$WORK/v-min.yaml")" = "officeeu.commonground.nu"
 check "wopiHosts = de eigen Nextcloud" test "$(yq -o=json -I=0 '.documentServer.wopiHosts' "$WORK/v-min.yaml")" = '[{"namespace":"officeeu-prod","host":"officeeu.commonground.nu"}]'
 check "geen image-override" test "$(yq '.documentServer.image' "$WORK/v-min.yaml")" = "null"
-helm template t "$CHART" -n officeeu-prod -f "$WORK/v-min.yaml" "${CIDR[@]}" >"$WORK/m-min.yaml"
 check "chart rendert" kubeconform -strict -ignore-missing-schemas "$WORK/m-min.yaml" >/dev/null
 finish
 
 start "appset document server: eigen host, tag en resources"
 ds_values "$WORK/full.yaml" >"$WORK/v-full.yaml"
-helm template t "$CHART" -n klant-prod -f "$WORK/v-full.yaml" "${CIDR[@]}" >"$WORK/m-full.yaml"
+helm template t "$CHART" -n klant-prod -f "$WORK/v-full.yaml" >"$WORK/m-full.yaml" || true # een renderfout telt hieronder als mis
 check "chart rendert" kubeconform -strict -ignore-missing-schemas "$WORK/m-full.yaml" >/dev/null
-check "host" test "$(sel 'select(.kind == "Ingress") | .spec.rules[0].host' "$WORK/m-full.yaml")" = "docs.klant.nl"
+check "host" test "$(sel 'select(.kind == "Ingress" and .metadata.name == "collabora") | .spec.rules[0].host' "$WORK/m-full.yaml")" = "docs.klant.nl"
+check "WOPI-Ingress op de eigen hostname" test "$(sel 'select(.kind == "Ingress" and .metadata.name == "richdocuments-wopi-deny") | .spec.rules[0].host' "$WORK/m-full.yaml")" = "cloud.klant.nl"
 check "server_name" test "$(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "server_name") | .value' "$WORK/m-full.yaml")" = "docs.klant.nl"
-check "alias group met de eigen hostname" test "$(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "aliasgroup1") | .value' "$WORK/m-full.yaml")" = 'http://nextcloud.klant-prod.svc.cluster.local:8080,https://cloud\.klant\.nl:443'
+check "alias group met de eigen hostname" test "$(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "aliasgroup1") | .value' "$WORK/m-full.yaml")" = 'http://nextcloud.klant-prod.svc.cluster.local:8080,https://cloud.klant.nl:443'
 check "tag" test "$(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "$WORK/m-full.yaml")" = "docker.io/collabora/code:26.04.6.2.1@sha256:a2f5d4e88addd46033d8440f7a13b82f7e6fe444bf8c6b5a3eadc789f0b5342b"
 check "limit uit tenant, request uit default" test \
     "$(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].resources | (.limits.memory + " " + .requests.memory)' "$WORK/m-full.yaml")" = "6Gi 512Mi"
-finish
-
-start "appset document server: zonder wopiAllowlist rendert de Application niet"
-set +e
-err="$(helm template t "$CHART" -n officeeu-prod -f "$WORK/v-min.yaml" 2>&1)"
-rc=$?
-set -e
-check "exit niet 0" test "$rc" -ne 0
-check "melding" grep -qF 'wopiAllowlist.cidrs is leeg' <<<"$err"
 finish
 
 cat >"$WORK/shared-t.yaml" <<'YAML'
@@ -306,16 +402,52 @@ tenant:
       mode: shared
 YAML
 
-start "appset document server: shared levert alleen de ConfigMap"
+start "appset document server: shared levert alleen de ConfigMap en de WOPI-Ingress"
 ds_values "$WORK/shared-t.yaml" >"$WORK/v-shared.yaml"
 check "server false" test "$(yq .documentServer.server "$WORK/v-shared.yaml")" = "false"
-helm template t "$CHART" -n officeeu-prod -f "$WORK/v-shared.yaml" "${CIDR[@]}" >"$WORK/m-shared.yaml"
-check "alleen een ConfigMap" test "$(grep -E '^kind:' "$WORK/m-shared.yaml" | tr '\n' ' ')" = "kind: ConfigMap "
+helm template t "$CHART" -n officeeu-prod -f "$WORK/v-shared.yaml" >"$WORK/m-shared.yaml" || true # een renderfout telt hieronder als mis
+check "kinds" test "$(grep -E '^kind:' "$WORK/m-shared.yaml" | sort | tr '\n' ' ')" = "kind: ConfigMap kind: Ingress kind: Service "
+check "WOPI-Ingress op de tenant-host" test "$(sel 'select(.kind == "Ingress") | .spec.rules[0].host' "$WORK/m-shared.yaml")" = "officeeu.commonground.nu"
 finish
 
-start "appset document server: selector matcht alleen enabled true"
-check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0].key' "$APPSET_DS")" = "tenant.components.documentServer.enabled"
-check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET_DS")" = '["true"]'
+# ---------------------------------------------------------------------------
+# Deel 2b: validator, office-hosts over tenantbestanden heen
+# ---------------------------------------------------------------------------
+
+start "validator: twee tenants met dezelfde office-host"
+mkdir -p "$WORK/fleet"
+for t in een twee; do
+    cat >"$WORK/fleet/tenant-$t-prod.yaml" <<YAML
+---
+tenant:
+  name: $t-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  apps:
+    enabled:
+      - richdocuments
+  components:
+    documentServer:
+      enabled: true
+      mode: dedicated
+      host: office.gedeeld.commonground.nu
+image:
+  tag: "35.0.3-fpm"
+YAML
+done
+set +e
+out="$(VALIDATE_TENANT_DIR="$WORK/fleet" bash "$VALIDATOR" "$WORK/fleet/tenant-een-prod.yaml" 2>&1)"
+rc=$?
+set -e
+check "exit niet 0" test "$rc" -ne 0
+check "melding" grep -qF "is ook de office-host van tenant 'twee-prod'" <<<"$out"
+sed -i 's/office.gedeeld.commonground.nu/office.twee.commonground.nu/' "$WORK/fleet/tenant-twee-prod.yaml"
+set +e
+out="$(VALIDATE_TENANT_DIR="$WORK/fleet" bash "$VALIDATOR" "$WORK/fleet/tenant-een-prod.yaml" 2>&1)"
+rc=$?
+set -e
+check "verschillende hosts: geldig" test "$rc" -eq 0
 finish
 
 # ---------------------------------------------------------------------------
@@ -344,7 +476,7 @@ finish
 
 start "nextcloud-tenants: shared wijst naar de demo-server"
 nc_values "$WORK/shared-t.yaml" >"$WORK/nc-shared.yaml"
-demo_host="$(yq '.documentServer.host' "$WORK/demo-values.yaml")"
+demo_host="$(yq '.documentServer.host' "$DEMO_VALUES")"
 demo_ns="$(yq '.spec.destination.namespace' "$DEMO_APP")"
 check "public_wopi_url = host van de demo-Application" test "$(ncenv RICHDOCUMENTS_PUBLIC_WOPI_URL "$WORK/nc-shared.yaml")" = "https://${demo_host}"
 check "wopi_url in de demo-namespace" test "$(ncenv RICHDOCUMENTS_WOPI_URL "$WORK/nc-shared.yaml")" = "http://collabora.${demo_ns}.svc.cluster.local:9980"
@@ -357,7 +489,7 @@ leak=""
 for f in "$TENANTS_DIR"/tenant-*.yaml; do
     [ "$(yq '.tenant.components.documentServer.enabled // false' "$f")" = "true" ] && continue
     nc_values "$f" >"$WORK/t.yaml"
-    if grep -qE 'RICHDOCUMENTS|collabora|richdocuments-wopi' "$WORK/t.yaml"; then leak="$leak $(basename "$f")"; fi
+    if grep -qE 'RICHDOCUMENTS|collabora|richdocuments-wopi|svc\.cluster\.local' "$WORK/t.yaml"; then leak="$leak $(basename "$f")"; fi
 done
 check "geen Office-sporen:${leak:- geen}" test -z "$leak"
 finish
@@ -374,6 +506,8 @@ if [ -n "${BASE_REF:-}" ]; then
     done
     check "verschillen:${diffs:- geen}" test -z "$diffs"
     finish
+else
+    printf "SKIP nextcloud-tenants: byte-gelijk aan main (geen BASE_REF; scripts/verify.sh zet BASE_REF=origin/main als die ref er is)\n"
 fi
 
 echo
