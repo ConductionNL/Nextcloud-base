@@ -29,8 +29,9 @@ elk template aangeroepen, zodat er nooit een halve set ontstaat.
 {{/*
 De CIDR's van wopiAllowlist. De ApplicationSet zet ze uit de annotatie
 nextcloud.platform/pod-cidrs; ontbreekt die, dan is de lijst leeg en rendert
-er niets. Elke entry: een IPv4-CIDR zonder witruimte, octetten tot en met
-255, eerste octet niet 0, prefix /8 tot en met /32. De hook in
+er niets. Elke entry: een IPv4-CIDR zonder witruimte, octetten 0 tot en met
+255, geen voorloopnul in een octet of de prefix (010 leest een parser soms als
+octaal), eerste octet niet 0, prefix /8 tot en met /32. De hook in
 values/common.yaml toetst hetzelfde.
 */}}
 {{- define "document-server.allowlistGuard" -}}
@@ -39,16 +40,11 @@ values/common.yaml toetst hetzelfde.
 {{- end -}}
 {{- range .Values.wopiAllowlist.cidrs -}}
 {{- $c := toString . -}}
-{{- if not (regexMatch "^[0-9]{1,3}([.][0-9]{1,3}){3}/[0-9]{1,2}$" $c) -}}
-{{- fail (printf "wopiAllowlist.cidrs bevat %q; verwacht een IPv4-CIDR zonder witruimte, zoals 192.0.2.0/24." $c) -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(0|[1-9][0-9]?)$" $c) -}}
+{{- fail (printf "wopiAllowlist.cidrs bevat %q; verwacht een IPv4-CIDR zonder witruimte, elk octet 0 tot en met 255, zonder voorloopnul in een octet of de prefix, zoals 192.0.2.0/24." $c) -}}
 {{- end -}}
 {{- $parts := splitList "/" $c -}}
 {{- $octets := splitList "." (first $parts) -}}
-{{- range $octets -}}
-{{- if gt (atoi .) 255 -}}
-{{- fail (printf "wopiAllowlist.cidrs bevat %q: een octet is groter dan 255." $c) -}}
-{{- end -}}
-{{- end -}}
 {{- $prefix := atoi (last $parts) -}}
 {{- if or (lt $prefix 8) (gt $prefix 32) -}}
 {{- fail (printf "wopiAllowlist.cidrs bevat %q: de prefix moet /8 tot en met /32 zijn; korter is (bijna) elk adres, niet het pod-netwerk." $c) -}}

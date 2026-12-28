@@ -86,8 +86,8 @@ documentServer:
 # nextcloud-tenant-document-server vult hem uit de annotatie
 # nextcloud.platform/pod-cidrs op Argo's cluster-Secret voor in-cluster
 # (docs/DOCUMENT-SERVER.md, "De allowlist"). Leeg, een lege of witruimte
-# bevattende entry, een octet boven 255, een prefix korter dan /8 of geen
-# IPv4-CIDR: de chart rendert niet, en de hook zet Nextcloud Office dan niet
+# bevattende entry, een octet boven 255, een voorloopnul, een prefix korter dan
+# /8 of geen IPv4-CIDR: de chart rendert niet, en de hook zet Nextcloud Office dan niet
 # aan.
 wopiAllowlist:
   cidrs: []

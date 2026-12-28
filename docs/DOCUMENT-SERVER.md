@@ -87,7 +87,8 @@ staat; dus ook voor een tenant die al draaide) en zet daarna met
 
 Eerst controleert de hook alle vier. Ontbreekt er een, is een entry van de
 allowlist geen IPv4-CIDR van /8 tot en met /32 (met octetten tot en met 255,
-niet beginnend met 0, zonder witruimte of lege entries), of is `public_wopi_url` geen `https://`,
+zonder voorloopnul in een octet of de prefix, niet beginnend met 0, zonder
+witruimte of lege entries), of is `public_wopi_url` geen `https://`,
 dan logt hij een ERROR, zet hij niets en probeert hij het bij de volgende
 start opnieuw. Daarna zet hij de sleutels een voor een, de allowlist eerst.
 Faalt een `occ`-aanroep halverwege, dan blijven de sleutels ervoor staan, wordt
@@ -108,9 +109,9 @@ Collabora roept Nextcloud aan vanaf het adres van zijn pod. Dat adres staat
 niet vast en hangt van het cluster af. Er staat geen clusteradres in deze
 repo: de ApplicationSet `nextcloud-tenant-document-server` leest het pod-netwerk
 uit een annotatie op Argo's cluster-Secret voor `in-cluster`, met een
-`clusters`-generator in een matrix met de tenantbestanden. Dezelfde Secret
-draagt de annotatie `nextcloud.platform/apiserver-cidrs` van de nachtelijke
-herbouw (#229).
+`clusters`-generator in een matrix met de tenantbestanden. #229 (nachtelijke
+herbouw, in review) volgt hetzelfde patroon op dezelfde Secret, met
+`nextcloud.platform/apiserver-cidrs`.
 
 Eenmalig, door het platform, op het cluster. Kijk eerst of er al een
 cluster-Secret voor `in-cluster` is, zodat je hem niet overschrijft:
@@ -147,7 +148,8 @@ stringData:
 
 De waarde: de IPv4-CIDR's van het pod-netwerk, gescheiden door een komma,
 zonder spaties: de cluster-CIDR van de CNI, niet de /24 per node (die
-verandert met elke nieuwe node). Elke entry /8 tot en met /32.
+verandert met elke nieuwe node). Elke entry /8 tot en met /32, zonder
+voorloopnul in een octet of de prefix.
 
 Het faalt dicht:
 
@@ -157,8 +159,15 @@ Het faalt dicht:
 - **Geen of een lege annotatie:** de lijst wordt `[]` (`index` met `default
   ""`, zodat `splitList` nooit op nil draait), en de chart weigert te renderen.
   De Application staat dan zichtbaar op fout in Argo.
-- **Een foute entry** (witruimte, octet boven 255, prefix korter dan /8, geen
-  IPv4): de chart weigert te renderen, en de hook zou hem ook weigeren.
+- **Een tenantbestand dat zelf een annotatie meegeeft:** `validate-values.sh`
+  weigert in elk tenantbestand de top-level sleutels die in de matrix een
+  param van de cluster-Secret kunnen overschrijven of aanvullen (`metadata`,
+  `name`, `nameNormalized`, `server`, `project`, `values`, en `demoTenant`,
+  `reason`, `path`, `allowlist`). Zie [Waarom zo](#waarom-zo).
+- **Een foute entry** (witruimte, octet boven 255, een voorloopnul zoals
+  `010.0.0.0/8`, prefix korter dan /8, geen IPv4): de chart weigert te
+  renderen, en de hook zou hem ook weigeren. Een voorloopnul is dubbelzinnig,
+  omdat sommige parsers hem als octaal lezen.
 
 Nextcloud krijgt de allowlist als env uit de ConfigMap
 (`configMapKeyRef`, `optional: true`, zodat Nextcloud ook zonder de ConfigMap
@@ -357,6 +366,20 @@ Daarom nooit voor een klant-tenant.
   waarde direct in de pod-spec kunnen zetten (dan rolt Nextcloud vanzelf bij
   een wijziging), maar dan hangen alle ruim honderd tenant-Applications aan
   het label van één Secret: zonder dat label verdwijnen ze allemaal.
+- **Geen top-level `metadata` en dergelijke in een tenantbestand.** Argo voegt
+  de params van de twee kinderen van een matrix samen met mergo, met
+  overschrijven en diep in geneste maps; het eerste kind wint. Hier is dat de
+  clusters-generator, dus een annotatie die op de Secret staat, wint van het
+  tenantbestand. Maar een annotatie die op de Secret ontbreekt, vult een
+  tenantbestand met `metadata.annotations."nextcloud.platform/pod-cidrs"`
+  gewoon aan, en dan komt de allowlist toch uit git (en is het een
+  tenantwijziging voor `classify-change.sh`). Daarom weigert
+  `validate_tenant_reserved_top_level_keys` in `validate-values.sh` die
+  sleutels in elk tenantbestand, ook via een merge key, een tweede document of
+  een lijst. #229 (in review) heeft dezelfde functie byte voor byte, voor een
+  matrix waarin het tenantbestand het eerste kind is. Gelezen uit `matrix.go`
+  en mergo, niet op het cluster gezien; welke versie van Argo draait,
+  bevestigt het platform.
 - **Env uit een optionele ConfigMap, en een vaste herstart.** Een verplichte
   ConfigMap zou Nextcloud niet laten starten zolang de allowlist ontbreekt;
   dat raakt de hele tenant voor een bijzaak. Een gemounte ConfigMap helpt

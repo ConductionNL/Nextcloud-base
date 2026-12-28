@@ -969,11 +969,16 @@ RD_BAD_ALLOW=(
     "203.0.113.0/7|entry '203.0.113.0/7'"
     "999.999.999.999/8|entry '999.999.999.999/8'"
     "192.0.2.256/24|entry '192.0.2.256/24'"
+    "010.0.0.0/8|entry '010.0.0.0/8'"
+    "00.0.0.0/8|entry '00.0.0.0/8'"
+    "192.0.2.01/32|entry '192.0.2.01/32'"
+    "192.0.2.0/024|entry '192.0.2.0/024'"
+    "192.0.2.0/08|entry '192.0.2.0/08'"
     "0.1.2.0/24|entry '0.1.2.0/24'"
     "192.0.2.0/33|entry '192.0.2.0/33'"
     "192.0.2.0|entry '192.0.2.0'"
 )
-begin "office: een ongeldige allowlist wordt geweigerd (leeg item, witruimte, octet > 255, prefix < /8, geen CIDR)"
+begin "office: een ongeldige allowlist wordt geweigerd (leeg item, witruimte, octet > 255, voorloopnul, prefix < /8, geen CIDR)"
 n=0
 for rd_case in "${RD_BAD_ALLOW[@]}"; do
     n=$((n + 1))
