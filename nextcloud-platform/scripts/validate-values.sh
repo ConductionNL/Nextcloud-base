@@ -16,7 +16,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-TENANT_DIR="${REPO_ROOT}/values/tenants"
+TENANT_DIR="${VALIDATE_TENANT_DIR:-${REPO_ROOT}/values/tenants}"
 
 # Colors for output
 RED='\033[0;31m'
@@ -624,6 +624,10 @@ COMPONENT_KEYS=("documentServer")
 DOCUMENT_SERVER_KEYS=("enabled" "mode" "host" "imageTag" "resources")
 DOCUMENT_SERVER_MODES=("dedicated" "shared")
 DOCUMENT_SERVER_RESOURCE_KEYS=("requests" "limits")
+DOCUMENT_SERVER_QUANTITY_KEYS=("cpu" "memory" "ephemeral-storage")
+# De host van de gedeelde demo-server (charts/tenant-document-server/
+# values-demo-office.yaml). Geen tenant mag hem als eigen office-host claimen.
+DOCUMENT_SERVER_SHARED_HOST="office.demo.commonground.nu"
 # richdocuments heeft in de app store een release voor Nextcloud 31 t/m 35
 # (12.0.4 voor 35, 9.2.5 voor 32; gecontroleerd op 2026-12-28) en nog geen
 # voor 36. De hook installeert de release die bij de draaiende Nextcloud past.
@@ -652,86 +656,78 @@ check_allowed_keys() {
     return $has_error
 }
 
-# Validate tenant.components.documentServer (Nextcloud Office, Collabora Online)
-#
-# Twee kanten lezen deze sleutel: de ApplicationSet
-# nextcloud-tenant-document-server (de server zelf en de ConfigMap met de
-# allowlist) en nextcloud-tenants (de env voor de hook, die richdocuments
-# instelt, en een trusted domain). Zie docs/DOCUMENT-SERVER.md.
-validate_document_server() {
-    local file="$1"
-    local base='.tenant.components.documentServer'
-    local has_error=0
-
-    if [ "$(yq eval '.tenant.apps.versions.richdocuments | type' "$file" 2>/dev/null)" != "!!null" ]; then
-        log_error "$file: tenant.apps.versions.richdocuments: richdocuments komt uit de app store. Een pin haalt een release van ConductionNL/richdocuments, en die bestaat niet."
-        has_error=1
+# De publieke Nextcloud-host van een tenant, afgeleid zoals in de
+# ApplicationSets nextcloud-tenants en nextcloud-tenant-document-server:
+# tenant.hostname, anders <org>.commonground.nu (prod) of
+# <org>.<omgeving>.commonground.nu, met de omgeving uit de naam of uit
+# tenant.environment. Argumenten: naam, environment, hostname.
+derive_nc_host() {
+    local name="$1" env="$2" hostname="$3" suffix org omgeving
+    if [ -n "$hostname" ]; then
+        echo "$hostname"
+        return 0
     fi
+    suffix="$(grep -oE '(accept|test|prod)$' <<<"$name" || true)"
+    org="$(sed -E 's/-(accept|test|prod)$//' <<<"$name")"
+    omgeving="${suffix:-$env}"
+    if [ "$omgeving" = "prod" ]; then
+        echo "${org}.commonground.nu"
+    else
+        echo "${org}.${omgeving}.commonground.nu"
+    fi
+}
 
-    if [ "$(yq eval '.tenant.components | type' "$file" 2>/dev/null)" = "!!null" ]; then
-        if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'richdocuments'; then
-            log_warning "$file: richdocuments staat in tenant.apps.enabled zonder tenant.components.documentServer. De app krijgt dan geen Collabora-server en geen instellingen."
+# Per tenantbestand één regel "naam|nextcloud-host|office-host". De
+# office-host is alleen gevuld bij enabled: true en mode: dedicated
+# (documentServer.host, anders office.<tenant-host>). Eén yq-aanroep voor
+# alle bestanden.
+document_server_host_rows() {
+    local line name env hostname enabled mode host nc
+    while IFS='|' read -r name env hostname enabled mode host; do
+        [ -n "$name" ] || continue
+        nc="$(derive_nc_host "$name" "$env" "$hostname")"
+        if [ "$enabled" = "true" ] && [ "$mode" = "dedicated" ]; then
+            echo "$name|$nc|${host:-office.$nc}"
+        else
+            echo "$name|$nc|"
         fi
-        return $has_error
-    fi
-    check_allowed_keys "$file" '.tenant.components' 'tenant.components' "${COMPONENT_KEYS[@]}" || has_error=1
+    done < <(yq eval '[.tenant.name // "", .tenant.environment // "", .tenant.hostname // "",
+        (.tenant.components.documentServer.enabled // false | tostring),
+        .tenant.components.documentServer.mode // "", .tenant.components.documentServer.host // ""] | join("|")' "$@" 2>/dev/null)
+}
 
-    if [ "$(yq eval "$base | type" "$file" 2>/dev/null)" = "!!null" ]; then
-        return $has_error
-    fi
-    check_allowed_keys "$file" "$base" 'tenant.components.documentServer' "${DOCUMENT_SERVER_KEYS[@]}" || has_error=1
+# De regels voor values/tenants, één keer per run uitgerekend.
+DOCUMENT_SERVER_FLEET_ROWS=""
+DOCUMENT_SERVER_FLEET_ROWS_DONE=0
 
-    # De selector van de ApplicationSet matcht de string "true"; `yes` of
-    # `"true"` gedraagt zich anders dan het leest.
-    local enabled_type enabled
-    enabled_type=$(yq eval "$base.enabled | type" "$file" 2>/dev/null)
-    enabled=$(yq eval "$base.enabled" "$file" 2>/dev/null)
-    if [ "$enabled_type" != "!!bool" ]; then
-        log_error "$file: tenant.components.documentServer.enabled moet true of false zijn (een YAML-boolean, zonder aanhalingstekens), niet '$enabled'."
-        return 1
-    fi
-    [ "$enabled" = "false" ] && return $has_error
+# De velden van documentServer op vorm toetsen. Draait ook bij
+# enabled: false, zodat een fout veld niet pas opvalt bij het weer aanzetten.
+validate_document_server_fields() {
+    local file="$1" base='.tenant.components.documentServer' has_error=0
 
     local mode m found=0
     mode=$(yq eval "$base.mode // \"\"" "$file" 2>/dev/null)
-    for m in "${DOCUMENT_SERVER_MODES[@]}"; do
-        [ "$mode" = "$m" ] && found=1
-    done
-    if [ $found -eq 0 ]; then
-        log_error "$file: tenant.components.documentServer.mode is '$mode'. Kies expliciet: ${DOCUMENT_SERVER_MODES[*]}."
-        has_error=1
+    if [ -n "$mode" ]; then
+        for m in "${DOCUMENT_SERVER_MODES[@]}"; do
+            [ "$mode" = "$m" ] && found=1
+        done
+        if [ $found -eq 0 ]; then
+            log_error "$file: tenant.components.documentServer.mode is '$mode'. Kies expliciet: ${DOCUMENT_SERVER_MODES[*]}."
+            has_error=1
+        fi
     fi
 
-    # shared = de gedeelde demo-server (argo/apps/platform-demo-office.yaml).
-    # Die heeft één host, één image en één set resources voor alle
-    # demo-tenants; per tenant valt er niets aan te zetten.
+    # shared = de gedeelde demo-server (argo/apps/demo-office.yaml). Die heeft
+    # één host, één image en één set resources voor alle demo-tenants; per
+    # tenant valt er niets aan te zetten.
     if [ "$mode" = "shared" ]; then
         local k
         for k in host imageTag resources; do
             if [ "$(yq eval "$base.$k | type" "$file" 2>/dev/null)" != "!!null" ]; then
-                log_error "$file: tenant.components.documentServer.$k geldt alleen voor mode: dedicated. De gedeelde demo-server wordt in argo/apps/platform-demo-office.yaml ingesteld."
+                log_error "$file: tenant.components.documentServer.$k geldt alleen voor mode: dedicated. De gedeelde demo-server wordt in charts/tenant-document-server/values-demo-office.yaml ingesteld."
                 has_error=1
             fi
         done
-    fi
-
-    if ! yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'richdocuments'; then
-        log_error "$file: tenant.components.documentServer staat aan, maar richdocuments staat niet in tenant.apps.enabled. Zonder de app gebruikt Nextcloud de server niet."
-        has_error=1
-    fi
-    if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then
-        log_error "$file: eurooffice staat in tenant.apps.enabled naast tenant.components.documentServer. Nextcloud Office is hier Collabora (richdocuments); twee office-apps openen dezelfde bestandstypen."
-        has_error=1
-    fi
-
-    # Zonder image.tag geldt de vloot-default uit values/common.yaml.
-    local tag major
-    tag=$(yq eval '.image.tag // ""' "$file" 2>/dev/null)
-    [ -z "$tag" ] && tag=$(yq eval '.image.tag // ""' "${REPO_ROOT}/values/common.yaml" 2>/dev/null)
-    major="${tag%%.*}"
-    if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt "$DOCUMENT_SERVER_NC_MIN" ] || [ "$major" -gt "$DOCUMENT_SERVER_NC_MAX" ]; then
-        log_error "$file: tenant.components.documentServer vraagt Nextcloud ${DOCUMENT_SERVER_NC_MIN} t/m ${DOCUMENT_SERVER_NC_MAX} (daarvoor heeft richdocuments een release in de app store), maar image.tag is '${tag:-niet te lezen}'."
-        has_error=1
     fi
 
     local host
@@ -748,7 +744,7 @@ validate_document_server() {
         has_error=1
     fi
 
-    local type
+    local type section q value
     type=$(yq eval "$base.resources | type" "$file" 2>/dev/null)
     if [ "$type" != "!!null" ]; then
         if [ "$type" != "!!map" ]; then
@@ -756,14 +752,188 @@ validate_document_server() {
             has_error=1
         else
             check_allowed_keys "$file" "$base.resources" 'tenant.components.documentServer.resources' "${DOCUMENT_SERVER_RESOURCE_KEYS[@]}" || has_error=1
+            for section in "${DOCUMENT_SERVER_RESOURCE_KEYS[@]}"; do
+                type=$(yq eval "$base.resources.$section | type" "$file" 2>/dev/null)
+                [ "$type" = "!!null" ] && continue
+                if [ "$type" != "!!map" ]; then
+                    log_error "$file: tenant.components.documentServer.resources.$section moet een map zijn."
+                    has_error=1
+                    continue
+                fi
+                check_allowed_keys "$file" "$base.resources.$section" "tenant.components.documentServer.resources.$section" "${DOCUMENT_SERVER_QUANTITY_KEYS[@]}" || has_error=1
+                for q in "${DOCUMENT_SERVER_QUANTITY_KEYS[@]}"; do
+                    value=$(yq eval "$base.resources.$section.\"$q\" // \"\"" "$file" 2>/dev/null)
+                    [ -z "$value" ] && continue
+                    case "$q" in
+                        cpu)
+                            if ! [[ "$value" =~ ^([1-9][0-9]*m|[0-9]+(\.[0-9]+)?)$ ]]; then
+                                log_error "$file: tenant.components.documentServer.resources.$section.cpu '$value' moet in millicores of cores (bv. 500m of 2)."
+                                has_error=1
+                            fi
+                            ;;
+                        *)
+                            if ! [[ "$value" =~ ^[1-9][0-9]*(Mi|Gi)$ ]]; then
+                                log_error "$file: tenant.components.documentServer.resources.$section.$q '$value' moet in Mi of Gi (bv. 2Gi)."
+                                has_error=1
+                            fi
+                            ;;
+                    esac
+                done
+            done
         fi
     fi
 
-    local mem
-    mem=$(yq eval "$base.resources.limits.memory // \"\"" "$file" 2>/dev/null)
-    if [ -n "$mem" ] && ! [[ "$mem" =~ ^[0-9]+(Mi|Gi)$ ]]; then
-        log_error "$file: tenant.components.documentServer.resources.limits.memory '$mem' moet in Mi of Gi (bv. 2Gi)."
+    return $has_error
+}
+
+# Een office-host mag maar één Ingress hebben: niet de gedeelde demo-host,
+# niet de Nextcloud-host van een tenant en niet de office-host van een andere
+# tenant. Twee Ingresses voor één host voegt ingress-nginx samen, en
+# cert-manager vecht dan om het certificaat. Vergeleken met alle
+# tenantbestanden in values/tenants (VALIDATE_TENANT_DIR in de tests).
+validate_document_server_host_collisions() {
+    local file="$1" own name nc office other_name other_nc other_office has_error=0
+    own="$(document_server_host_rows "$file")"
+    IFS='|' read -r name nc office <<<"$own"
+    [ -n "$office" ] || return 0
+
+    if [ "$DOCUMENT_SERVER_FLEET_ROWS_DONE" -eq 0 ]; then
+        local fleet=("$TENANT_DIR"/tenant-*.yaml)
+        if [ -e "${fleet[0]}" ]; then
+            DOCUMENT_SERVER_FLEET_ROWS="$(document_server_host_rows "${fleet[@]}")"
+        fi
+        DOCUMENT_SERVER_FLEET_ROWS_DONE=1
+    fi
+
+    if [ "$office" = "$DOCUMENT_SERVER_SHARED_HOST" ]; then
+        log_error "$file: de office-host '$office' is die van de gedeelde demo-server. Kies een eigen host, of mode: shared voor een demo-tenant."
         has_error=1
+    fi
+    while IFS='|' read -r other_name other_nc other_office; do
+        [ -n "$other_name" ] || continue
+        if [ "$office" = "$other_nc" ]; then
+            log_error "$file: de office-host '$office' is de Nextcloud-host van tenant '$other_name'. Kies een andere host."
+            has_error=1
+            break
+        fi
+        if [ "$other_name" != "$name" ] && [ "$office" = "$other_office" ]; then
+            log_error "$file: de office-host '$office' is ook de office-host van tenant '$other_name'. Elke tenant met mode: dedicated heeft een eigen host."
+            has_error=1
+            break
+        fi
+    done <<<"$own
+$DOCUMENT_SERVER_FLEET_ROWS"
+    return $has_error
+}
+
+# Validate tenant.components.documentServer (Nextcloud Office, Collabora Online)
+#
+# Twee kanten lezen deze sleutel: de ApplicationSet
+# nextcloud-tenant-document-server (de server zelf, de ConfigMap met de
+# allowlist en de Ingress die het publieke WOPI-pad dichtzet) en
+# nextcloud-tenants (de env voor de hook, die richdocuments instelt, en een
+# trusted domain). Zie docs/DOCUMENT-SERVER.md.
+validate_document_server() {
+    local file="$1"
+    local base='.tenant.components.documentServer'
+    local has_error=0 rd_enabled=0
+
+    if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'richdocuments'; then
+        rd_enabled=1
+    fi
+
+    if [ "$(yq eval '.tenant.apps.versions.richdocuments | type' "$file" 2>/dev/null)" != "!!null" ]; then
+        log_error "$file: tenant.apps.versions.richdocuments: richdocuments komt uit de app store. Een pin haalt een release van ConductionNL/richdocuments, en die bestaat niet."
+        has_error=1
+    fi
+
+    local components_type
+    components_type=$(yq eval '.tenant.components | type' "$file" 2>/dev/null)
+    if [ "$components_type" = "!!null" ]; then
+        if [ $rd_enabled -eq 1 ]; then
+            log_warning "$file: richdocuments staat in tenant.apps.enabled zonder tenant.components.documentServer. De app krijgt dan geen Collabora-server en geen instellingen."
+        fi
+        return $has_error
+    fi
+    if [ "$components_type" != "!!map" ]; then
+        log_error "$file: tenant.components moet een map zijn, met per component een sleutel (bv. documentServer)."
+        return 1
+    fi
+    check_allowed_keys "$file" '.tenant.components' 'tenant.components' "${COMPONENT_KEYS[@]}" || has_error=1
+
+    if [ "$(yq eval "$base | type" "$file" 2>/dev/null)" = "!!null" ]; then
+        if [ $rd_enabled -eq 1 ]; then
+            log_warning "$file: richdocuments staat in tenant.apps.enabled zonder tenant.components.documentServer. De app krijgt dan geen Collabora-server en geen instellingen."
+        fi
+        return $has_error
+    fi
+    check_allowed_keys "$file" "$base" 'tenant.components.documentServer' "${DOCUMENT_SERVER_KEYS[@]}" || has_error=1
+
+    # De selector van de ApplicationSet matcht de string "true"; `yes` of
+    # `"true"` gedraagt zich anders dan het leest.
+    local enabled_type enabled
+    enabled_type=$(yq eval "$base.enabled | type" "$file" 2>/dev/null)
+    enabled=$(yq eval "$base.enabled" "$file" 2>/dev/null)
+    if [ "$enabled_type" != "!!bool" ]; then
+        log_error "$file: tenant.components.documentServer.enabled moet true of false zijn (een YAML-boolean, zonder aanhalingstekens), niet '$enabled'."
+        return 1
+    fi
+
+    validate_document_server_fields "$file" || has_error=1
+
+    if [ "$enabled" = "false" ]; then
+        if [ $rd_enabled -eq 1 ]; then
+            log_warning "$file: tenant.components.documentServer staat uit, maar richdocuments staat nog in tenant.apps.enabled. De hook haalt de instellingen weg; de app blijft aan zonder server. Haal hem uit de lijst, dan zet de hook hem uit (docs/DOCUMENT-SERVER.md, \"Uitzetten\")."
+        fi
+        return $has_error
+    fi
+
+    local mode
+    mode=$(yq eval "$base.mode // \"\"" "$file" 2>/dev/null)
+    if [ -z "$mode" ]; then
+        log_error "$file: tenant.components.documentServer.mode is ''. Kies expliciet: ${DOCUMENT_SERVER_MODES[*]}."
+        has_error=1
+    fi
+
+    if [ $rd_enabled -eq 0 ]; then
+        log_error "$file: tenant.components.documentServer staat aan, maar richdocuments staat niet in tenant.apps.enabled. Zonder de app gebruikt Nextcloud de server niet."
+        has_error=1
+    fi
+    if yq eval '.tenant.apps.enabled[]' "$file" 2>/dev/null | grep -qx 'eurooffice'; then
+        log_error "$file: eurooffice staat in tenant.apps.enabled naast tenant.components.documentServer. Nextcloud Office is hier Collabora (richdocuments); twee office-apps openen dezelfde bestandstypen."
+        has_error=1
+    fi
+
+    # De chart zet het publieke WOPI-pad alleen op de Ingress dicht. Een
+    # tenant achter de Gateway API-route (tenant-httproute) zou het open laten.
+    if [ "$(yq eval '.tenant.gateway.nextcloud // false' "$file" 2>/dev/null)" = "true" ]; then
+        log_error "$file: tenant.components.documentServer en tenant.gateway.nextcloud samen: het publieke WOPI-pad wordt alleen op de Ingress dichtgezet, niet op de Gateway API-route."
+        has_error=1
+    fi
+
+    # Zonder image.tag geldt de vloot-default uit values/common.yaml. Argo
+    # legt daar nog values/env/<omgeving>.yaml, values/db/<type>.yaml en de
+    # canary-overrides tussen; die zetten nu geen image.tag. Gaat een van die
+    # lagen dat wel doen, dan moet hij hier mee.
+    local tag major
+    tag=$(yq eval '.image.tag // ""' "$file" 2>/dev/null)
+    [ -z "$tag" ] && tag=$(yq eval '.image.tag // ""' "${REPO_ROOT}/values/common.yaml" 2>/dev/null)
+    major="${tag%%.*}"
+    if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt "$DOCUMENT_SERVER_NC_MIN" ] || [ "$major" -gt "$DOCUMENT_SERVER_NC_MAX" ]; then
+        log_error "$file: tenant.components.documentServer vraagt Nextcloud ${DOCUMENT_SERVER_NC_MIN} t/m ${DOCUMENT_SERVER_NC_MAX} (daarvoor heeft richdocuments een release in de app store), maar image.tag is '${tag:-niet te lezen}'."
+        has_error=1
+    fi
+
+    if [ "$mode" = "dedicated" ]; then
+        # office.<eigen domein> vraagt een DNS-record en een CAA-record dat
+        # Let's Encrypt toelaat bij de klant; dat moet een bewuste keuze zijn.
+        local nc_host
+        nc_host="$(document_server_host_rows "$file" | cut -d'|' -f2)"
+        if [[ "$nc_host" != *.commonground.nu ]] && [ -z "$(yq eval "$base.host // \"\"" "$file" 2>/dev/null)" ]; then
+            log_error "$file: de tenant draait op een eigen domein ('$nc_host'). Geef tenant.components.documentServer.host expliciet: die host heeft een DNS-record en een CAA-record voor Let's Encrypt nodig bij de eigenaar van het domein."
+            has_error=1
+        fi
+        validate_document_server_host_collisions "$file" || has_error=1
     fi
 
     return $has_error
