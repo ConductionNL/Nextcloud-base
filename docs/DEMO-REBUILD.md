@@ -10,11 +10,18 @@ erin. Alles wat bezoekers overdag maakten (accounts, verzoeken, dossiers,
 uploads) is dan weg. Er is geen momentopname en geen extern hulpmiddel: de
 tenant wordt opnieuw opgebouwd uit git, net als op de eerste dag.
 
-Aanzetten vraagt twee dingen, van twee eigenaren: de tenant staat op de lijst
-van demo-tenants van het platform (`nextcloud-platform/values/demo-rebuild-tenants.yaml`),
-en zijn eigen tenantbestand zet `tenant.components.demoRebuild` aan. Een
+Aanzetten vraagt twee dingen: de tenant staat op de lijst van demo-tenants
+van het platform (`nextcloud-platform/values/demo-rebuild-tenants.yaml`), en
+zijn eigen tenantbestand zet `tenant.components.demoRebuild` aan. Een
 tenantbestand alleen kan de herbouw dus nooit aanzetten, ook niet op een
 productie-tenant van een klant.
+
+Wie de lijst bewaakt: CODEOWNERS noemt `@rjzondervan` en `@rubenvdlinde` als
+eigenaren van de lijst. GitHub telt de goedkeuring van de auteur van een PR
+niet mee, dus een tenant op de lijst zetten vraagt dan een tweede persoon.
+Dat dwingt GitHub pas af als de ruleset van `main` een `pull_request`-regel
+met `require_code_owner_review` heeft; zonder die regel is het label
+`change/platform` met het mergevenster de enige poort.
 
 ## Hoe het werkt
 
@@ -91,7 +98,8 @@ startupProbe:
 ```
 
 Eerst de lijst, in een platform-PR (`classify-change.sh` ziet een wijziging
-aan dat bestand als platform; CODEOWNERS dekt het):
+aan dat bestand als platform; de eigenaren uit CODEOWNERS keuren hem goed,
+zie boven):
 
 ```yaml
 - demoTenant: zuiddrecht-prod
@@ -134,8 +142,10 @@ Voorwaarden:
   de adressen van de Kubernetes API-server van het cluster. Die staan niet in
   deze repo; leeg rendert de chart niet. Haal ze uit
   `kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes`
-  plus het ClusterIP van de service `default/kubernetes`.
-
+  plus het ClusterIP van de service `default/kubernetes`, elk als `/32`.
+- Voor de eerste tenant de echte uitvoer van de matrix één keer nakijken op
+  accept: `argocd appset generate` op `nextcloud-tenant-demo-rebuild`. De suite
+  toetst een nagebouwd model van de matrix, niet wat Argo ervan maakt.
 - De ApplicationSet zelf komt binnen via `nextcloud-platform-bootstrap` (geen
   `automated`); die moet een mens syncen.
 - De generator leest tenantbestanden van `release`, en de chart volgt dezelfde
@@ -224,6 +234,39 @@ achter: de herbouw heeft geen eigen opslag.
 
 Een tenant verwijderen (`REMOVING-TENANT.md`) neemt `nc-<tenant>-demo-rebuild`
 vanzelf mee, omdat het tenantbestand verdwijnt.
+
+## Waarom zo
+
+De keuzes in deze component, met de reden erbij:
+
+- **Elke nacht een verse installatie uit git, geen momentopname.** De demo-data
+  komt al vanzelf bij een eerste installatie (de app-hook in
+  `values/common.yaml` en de OpenRegister-config van de tenant). Een gouden
+  momentopname (#147) vroeg `pods/exec`, dus een token dat secrets kan lezen,
+  plus een template-database, en een fout in de momentopname kwam elke nacht
+  terug. Een verse installatie heeft niets van dat alles nodig.
+- **Een lijst van het platform in plaats van een veld als `tenant.purpose`.**
+  Een veld in het tenantbestand staat in hetzelfde bestand, en dus in dezelfde
+  PR, als het aanzetten zelf. Het bewijst dan niet dat iemand anders de tenant
+  als demo heeft erkend. De lijst is een apart platformbestand.
+- **Twee personen in CODEOWNERS, geen team.** Er is geen team met precies de
+  platformeigenaren en schrijfrechten op deze repo. Met twee personen keurt
+  altijd de ander goed, omdat GitHub de goedkeuring van de auteur niet
+  meetelt. Afgedwongen wordt dat pas met een `pull_request`-regel met
+  `require_code_owner_review` op `main`.
+- **Weigeren bij `reclaimPolicy: Retain`, niet zelf opruimen.** Een PV heeft
+  geen vaste naam. Zelf opruimen zou `delete` op alle PV's van het cluster
+  vragen; nu is alleen `get` nodig.
+- **Eerst de PVC's op verwijderen, dan schalen.** `nc-<tenant>` heeft
+  `selfHeal` aan en zet de replica's bij een sync terug. Bij eerst schalen kan
+  een pod terugkomen op het oude volume. Een pod met een PVC op verwijderen
+  plant de scheduler niet in.
+- **Alleen `/32` in `apiServer.cidrs`.** De API-server en het ClusterIP van
+  `default/kubernetes` zijn losse adressen. Een breder prefix zet de egress op
+  443 en 6443 weer open voor veel meer dan de API-server.
+- **Het venster 02:00 tot 04:00.** Besluit van Ruben op 23 december 2026. De
+  run is om 04:00 klaar, wanneer in de winter het onderhoudsvenster van
+  Nextcloud begint, zodat de twee elkaar niet raken.
 
 ## Niet getest op een cluster
 

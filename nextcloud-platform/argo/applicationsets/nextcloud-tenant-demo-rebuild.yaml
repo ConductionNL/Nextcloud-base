@@ -14,8 +14,8 @@
 # verandert de spec van alle tenant-Applications. Deze ApplicationSet levert
 # voor de vloot niets op.
 #
-# Twee sleutels, van twee eigenaren. Een tenant krijgt de herbouw alleen als
-# hij BEIDE heeft:
+# Twee sleutels. Een tenant krijgt de herbouw alleen als hij BEIDE heeft
+# (wie de lijst goedkeurt: CODEOWNERS en docs/DEMO-REBUILD.md):
 #
 #   1. hij staat op nextcloud-platform/values/demo-rebuild-tenants.yaml, de
 #      lijst van demo-tenants. Die is van het platform: een wijziging is voor

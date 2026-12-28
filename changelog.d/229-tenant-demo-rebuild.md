@@ -15,11 +15,13 @@ admission policy.
 
 Alleen tenants op de lijst van demo-tenants van het platform
 (`nextcloud-platform/values/demo-rebuild-tenants.yaml`, met zuiddrecht-prod)
-kunnen het aanzetten; een tenantbestand alleen kan het niet. De Job mag
+kunnen het aanzetten; een tenantbestand alleen kan het niet. CODEOWNERS
+noemt `@rjzondervan` en `@rubenvdlinde` voor die lijst, en de validator
+weigert een `demoTenant` die geen tenantnaam is of dubbel staat. De Job mag
 alleen schalen en de twee PVC's en de Postgres-pod weghalen, op naam, en de
 PV's lezen: hij weigert als een volume niet op `reclaimPolicy: Delete` staat.
-Egress alleen naar DNS en de API-server (`apiServer.cidrs`, per cluster in te
-vullen). `validate-values.sh` controleert het blok (bevestiging, boolean,
+Egress alleen naar DNS en de API-server (`apiServer.cidrs`, losse adressen als
+`/32`, per cluster in te vullen). `validate-values.sh` controleert het blok (bevestiging, boolean,
 een start tussen 02:00 en 02:42, alleen eigen Postgres, geen S3, een
 opstartbudget van minstens een uur); `classify-change.sh` maakt aanzetten tot
 een platformwijziging. Nieuwe suite `tests/run-demo-rebuild-tests.sh` (33

@@ -633,6 +633,24 @@ DEMO_REBUILD_MAX_START_MINUTE=42
 # staat, mag de herbouw niet aanzetten (de ApplicationSet maakt dan ook niets).
 DEMO_REBUILD_ALLOWLIST="${REPO_ROOT}/values/demo-rebuild-tenants.yaml"
 
+# De lijst van demo-tenants zelf: elke demoTenant is een tenantnaam (hij komt
+# letterlijk in het globpad van de git-generator) en staat er één keer op.
+validate_demo_rebuild_allowlist() {
+    [ -f "$DEMO_REBUILD_ALLOWLIST" ] || return 0
+    local bad dup
+    bad="$(yq eval '.[].demoTenant' "$DEMO_REBUILD_ALLOWLIST" 2>/dev/null | grep -vxE '[a-z][a-z0-9-]*' || true)"
+    if [ -n "$bad" ]; then
+        log_error "$DEMO_REBUILD_ALLOWLIST: demoTenant moet een tenantnaam zijn (kleine letters, cijfers, streepjes), niet: $(echo "$bad" | tr '\n' ' ')"
+        ((ERRORS++))
+    fi
+    dup="$(yq eval '.[].demoTenant' "$DEMO_REBUILD_ALLOWLIST" 2>/dev/null | sort | uniq -d)"
+    if [ -n "$dup" ]; then
+        log_error "$DEMO_REBUILD_ALLOWLIST: demoTenant staat dubbel op de lijst: $(echo "$dup" | tr '\n' ' ')"
+        ((ERRORS++))
+    fi
+    return 0
+}
+
 # Sleutels onder een pad toetsen aan een allowlist.
 check_allowed_keys() {
     local file="$1" path="$2" label="$3"
@@ -904,6 +922,8 @@ main() {
         validate_tenant_file "$file" || true
         echo ""
     done
+
+    validate_demo_rebuild_allowlist
 
     # Check shared values files for canary-only settings (guardrail)
     if command -v conftest &>/dev/null; then

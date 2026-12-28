@@ -39,7 +39,7 @@ targets:
   postgresPvc: data-nextcloud-postgresql-0
   postgresPod: nextcloud-postgresql-0
 
-# Adressen van de Kubernetes API-server, als CIDR (bv. 10.250.0.1/32). Een
+# Adressen van de Kubernetes API-server, elk als /32 (bv. 10.250.0.1/32). Een
 # NetworkPolicy kan de API-server niet op label kiezen, dus de egress van de
 # Job gaat alleen naar deze adressen, op 443 en 6443. Per cluster; het staat
 # niet in deze repo en moet door het platform worden ingevuld voordat een

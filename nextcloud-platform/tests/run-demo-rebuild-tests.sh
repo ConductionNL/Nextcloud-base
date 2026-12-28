@@ -176,6 +176,8 @@ check "geen API-server-adressen" not helm template t "$CHART" -n zuiddrecht-prod
 check "API-server 0.0.0.0/0" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={0.0.0.0/0}' >/dev/null 2>&1
 check "API-server /0" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={10.0.0.1/0}' >/dev/null 2>&1
 check "API-server geen CIDR" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={api.example.org}' >/dev/null 2>&1
+check "API-server breed prefix /8" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={10.0.0.0/8}' >/dev/null 2>&1
+check "API-server /1" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set 'apiServer.cidrs={128.0.0.0/1}' >/dev/null 2>&1
 check "zonder digest" not helm template t "$CHART" -n zuiddrecht-prod "${ON[@]}" --set image.digest= >/dev/null 2>&1
 finish
 
@@ -274,8 +276,10 @@ check "selector-key" test "$(yq '.spec.generators[0].selector.matchExpressions[0
 check "selector-waarde" test "$(yq -o=json -I=0 '.spec.generators[0].selector.matchExpressions[0].values' "$APPSET")" = '["true"]'
 finish
 
-# Wat de ApplicationSet genereert: de matrix (lijst x eigen tenantbestand) met
-# de post-selector, nagebootst op een lijst en een map met tenantbestanden.
+# Een model van wat de ApplicationSet genereert: de matrix (lijst x eigen
+# tenantbestand) met de post-selector, nagebootst in bash op een lijst en een
+# map met tenantbestanden. Het toetst het model, niet Argo; de echte uitvoer
+# kijk je na met `argocd appset generate` (docs/DEMO-REBUILD.md).
 # Argo flattent een boolean naar de string "true"; `True` leest Argo ook als
 # true.
 generated() { # <lijst> <tenantmap> -> tenantnamen
@@ -295,15 +299,15 @@ on_file demo-prod true >"$GL/tenants/tenant-demo-prod.yaml"
 on_file rustig-prod false >"$GL/tenants/tenant-rustig-prod.yaml"
 on_file klant-prod true >"$GL/tenants/tenant-klant-prod.yaml"
 
-start "appset: aangezet en op de lijst wordt gegenereerd"
+start "model van de matrix: aangezet en op de lijst wordt gegenereerd"
 check "demo-prod" grep -qx demo-prod <(generated "$GL/list.yaml" "$GL/tenants")
 finish
 
-start "appset: op de lijst maar niet aangezet levert niets"
+start "model van de matrix: op de lijst maar niet aangezet levert niets"
 check "rustig-prod niet" not grep -qx rustig-prod <(generated "$GL/list.yaml" "$GL/tenants")
 finish
 
-start "appset: aangezet maar niet op de lijst levert niets (een tenantbestand alleen zet het niet aan)"
+start "model van de matrix: aangezet maar niet op de lijst levert niets (een tenantbestand alleen zet het niet aan)"
 check "klant-prod niet" not grep -qx klant-prod <(generated "$GL/list.yaml" "$GL/tenants")
 check "en de chart rendert het ook niet" not helm template t "$CHART" -n klant-prod --set demoRebuild.enabled=true \
     --set tenant.name=klant-prod --set demoRebuild.confirmWipe=klant-prod --set 'apiServer.cidrs={10.250.0.1/32}' >/dev/null 2>&1
@@ -315,9 +319,11 @@ check "zuiddrecht-prod staat erop" grep -qx zuiddrecht-prod <(yq '.[].demoTenant
 check "elk element heeft een tenantbestand" test -z "$(for t in $(yq '.[].demoTenant' "$REAL_LIST"); do [ -f "$REPO_ROOT/nextcloud-platform/values/tenants/tenant-$t.yaml" ] || echo "$t"; done)"
 check "elk element heeft een reden" test "$(yq '[.[] | select((.reason // "") == "")] | length' "$REAL_LIST")" = "0"
 check "alleen demoTenant en reason" test "$(yq '[.[] | keys | .[]] | unique | join(",")' "$REAL_LIST")" = "demoTenant,reason"
-check "vandaag genereert de echte lijst niets (niemand heeft het blok aan)" \
+check "elke demoTenant is een tenantnaam (geen glob)" test -z "$(yq '.[].demoTenant' "$REAL_LIST" | grep -vxE '[a-z][a-z0-9-]*')"
+check "geen dubbele demoTenant" test -z "$(yq '.[].demoTenant' "$REAL_LIST" | sort | uniq -d)"
+check "model: vandaag genereert de echte lijst niets (niemand heeft het blok aan)" \
     test -z "$(generated "$REAL_LIST" "$REPO_ROOT/nextcloud-platform/values/tenants")"
-check "CODEOWNERS dekt de lijst" grep -q '^nextcloud-platform/values/demo-rebuild-tenants.yaml ' "$REPO_ROOT/CODEOWNERS"
+check "CODEOWNERS noemt GitHub-gebruikers voor de lijst" grep -qE '^nextcloud-platform/values/demo-rebuild-tenants\.yaml( @[A-Za-z0-9-]+(/[A-Za-z0-9_.-]+)?)+$' "$REPO_ROOT/CODEOWNERS"
 finish
 
 start "appset: namespace en opruimen bij uitzetten"
@@ -376,6 +382,13 @@ mkdir -p "$CR/nextcloud-platform/values"
 printf -- '- demoTenant: zuiddrecht-prod\n  reason: demo\n' >"$CR/nextcloud-platform/values/demo-rebuild-tenants.yaml"
 git -C "$CR" -c user.name=t -c user.email=t@t add -A && c_list="$(commit_tf list)"
 check "een tenant op de lijst zetten is platform" test "$(classify "$CR" "$c_gone" "$c_list")" = "platform"
+# Alleen de lijst geeft ook zonder de regel voor de lijst 'platform' (een
+# onbekend pad telt als platform). Lijst plus tenantbestand geeft alleen
+# 'mixed' als de lijst als platformbestand herkend wordt.
+printf -- '- demoTenant: zuiddrecht-prod\n  reason: demo, gewijzigd\n' >"$CR/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+printf 'tenant:\n  name: zuiddrecht-prod\n  dbType: postgres\n  wave: "2"\n' >"$TF"
+c_both="$(commit_tf both)"
+check "lijst plus tenantbestand is mixed (de lijst wordt herkend)" test "$(classify "$CR" "$c_list" "$c_both")" = "mixed"
 finish
 
 # ---------------------------------------------------------------------------

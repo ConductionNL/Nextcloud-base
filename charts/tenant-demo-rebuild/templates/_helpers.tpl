@@ -16,8 +16,8 @@ roept dit aan, zodat er nooit een half gerenderde set ontstaat.
 {{- fail "apiServer.cidrs is leeg: de egress van de Job mag alleen naar de Kubernetes API-server, en die adressen zijn per cluster (charts/tenant-demo-rebuild/values.yaml). Er wordt niets gerenderd." -}}
 {{- end -}}
 {{- range .Values.apiServer.cidrs -}}
-{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$" .) -}}
-{{- fail (printf "apiServer.cidrs bevat %q; verwacht een IPv4-CIDR zoals 10.250.0.1/32." .) -}}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/32$" .) -}}
+{{- fail (printf "apiServer.cidrs bevat %q; verwacht één IPv4-adres als /32, zoals 10.250.0.1/32: de API-server en het ClusterIP van default/kubernetes zijn losse adressen." .) -}}
 {{- end -}}
 {{- if or (hasSuffix "/0" .) (hasPrefix "0.0.0.0" .) -}}
 {{- fail (printf "apiServer.cidrs bevat %q: dat is elk adres, niet de API-server." .) -}}
