@@ -6,7 +6,7 @@ tenant:
   dbType: postgres
   apps:
     enabled:
-      - eurooffice
+      - richdocuments
   components:
     documentServer:
       enabled: true

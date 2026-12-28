@@ -6,11 +6,11 @@ tenant:
   dbType: postgres
   apps:
     enabled:
-      - eurooffice
+      - richdocuments
   components:
     documentServer:
       enabled: true
       mode: dedicated
-      imageTag: "9.3.8"
+      imageTag: "26.04.7.1.1"
 image:
   tag: "35.0.3-fpm"

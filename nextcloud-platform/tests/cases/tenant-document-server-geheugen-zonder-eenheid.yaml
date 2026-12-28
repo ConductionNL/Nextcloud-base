@@ -6,13 +6,13 @@ tenant:
   dbType: postgres
   apps:
     enabled:
-      - eurooffice
+      - richdocuments
   components:
     documentServer:
       enabled: true
       mode: dedicated
       resources:
         limits:
-          memory: 2Gi
+          memory: "2048"
 image:
   tag: "35.0.3-fpm"

@@ -1,1 +1,1 @@
-is minder dan 4Gi
+resources.limits.memory '2048' moet in Mi of Gi

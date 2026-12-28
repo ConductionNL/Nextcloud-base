@@ -76,6 +76,9 @@ mkdir -p "$STUBS"
 #                De hook hoort hem nooit aan te roepen.
 #   status       needsDbUpgrade: true zolang een ingeschakelde app nieuwere code
 #                heeft dan de opgeslagen versie; maintenance: true|false.
+#   config:app:set <app> <key> --value=<v>  bewaart de waarde in
+#                $STUB_DIR/appconfig/<app>.<key>; STUB_APPCONFIG_FAIL=<key> laat
+#                het zetten van die sleutel falen.
 # Faalinjectie: STUB_ENABLE_FAIL=<id> laat app:enable van die app falen (bv.
 # max-version); STUB_ENABLE_FAIL_VERSIONS="<v> ..." doet dat voor code met een
 # van die versies; STUB_DISABLE_FAIL=<id> laat app:disable falen. Elke aanroep komt in $STUB_DIR/calls.
@@ -122,6 +125,13 @@ case "${1:-}" in
       if [ "${3:-}" = installed_version ] && [ -e "$f" ]; then cat "$f"; exit 0; fi
     done
     exit 1
+    ;;
+  config:app:set)
+    # config:app:set <app> <key> --value=<v>: bewaard in $STUB_DIR/appconfig/<app>.<key>
+    if [ "${STUB_APPCONFIG_FAIL:-}" = "$3" ]; then echo "Could not set $2 $3" >&2; exit 1; fi
+    mkdir -p "$STUB_DIR/appconfig"
+    printf '%s' "${4#--value=}" > "$STUB_DIR/appconfig/$2.$3"
+    echo "$2 config value $3 set"
     ;;
   app:disable)
     if [ "${STUB_DISABLE_FAIL:-}" = "$2" ]; then echo "Error disabling $2" >&2; exit 1; fi
@@ -802,6 +812,121 @@ run_hook "$t" "$NEW_HOOK" "CONDUCTION_APPS=openregister" "OPENREGISTER_VERSION=1
     "CONDUCTION_APP_VERSIONS=openregister=$OR1"
 expect_app "$t" custom_apps openregister 1.1.5
 expect_file_has "$t/root/data/conduction-apps.log" "openregister pinned twice"
+end "$t"
+
+# ---------------------------------------------------------------------------
+# Nextcloud Office: richdocuments-app-config uit de env van nextcloud-tenants
+# ---------------------------------------------------------------------------
+RD_ENV=("CONDUCTION_APPS=richdocuments thematiq"
+    "RICHDOCUMENTS_WOPI_URL=http://collabora.platform-demo.svc.cluster.local:9980"
+    "RICHDOCUMENTS_PUBLIC_WOPI_URL=https://office.demo.commonground.nu"
+    "RICHDOCUMENTS_WOPI_CALLBACK_URL=http://nextcloud.officeeu-prod.svc.cluster.local:8080"
+    "RICHDOCUMENTS_WOPI_ALLOWLIST=100.96.0.0/11")
+RD_STATE_OK="APPS=richdocuments thematiq;OPENCATALOGI_VERSION=;OPENCONNECTOR_VERSION=;OPENREGISTER_VERSION=;RICHDOCUMENTS=wopi_allowlist=100.96.0.0/11|wopi_url=http://collabora.platform-demo.svc.cluster.local:9980|public_wopi_url=https://office.demo.commonground.nu|wopi_callback_url=http://nextcloud.officeeu-prod.svc.cluster.local:8080"
+setup_office() {
+    echo "12.0.4" > "$1/stub/appstore/richdocuments"
+    echo "1.3.0" > "$1/stub/appstore/thematiq"
+}
+rd_value() { cat "$1/stub/appconfig/richdocuments.$2" 2>/dev/null || echo "(niet gezet)"; }
+rd_sets() { grep -c '^occ config:app:set richdocuments' "$1/stub/calls" || true; }
+
+begin "office: zet de vier waarden en disable_certificate_verification, allowlist eerst"
+t="$(new_tenant office)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(cat "$t/rc")" "0" "exitcode"
+expect_eq "$(wc -c < "$t/stderr" | tr -d ' ')" "0" "stderr"
+expect_eq "$(rd_value "$t" wopi_url)" "http://collabora.platform-demo.svc.cluster.local:9980" "wopi_url"
+expect_eq "$(rd_value "$t" public_wopi_url)" "https://office.demo.commonground.nu" "public_wopi_url"
+expect_eq "$(rd_value "$t" wopi_callback_url)" "http://nextcloud.officeeu-prod.svc.cluster.local:8080" "wopi_callback_url"
+expect_eq "$(rd_value "$t" wopi_allowlist)" "100.96.0.0/11" "wopi_allowlist"
+expect_eq "$(rd_value "$t" disable_certificate_verification)" "no" "disable_certificate_verification"
+expect_eq "$(grep '^occ config:app:set richdocuments' "$t/stub/calls" | head -1 | awk '{print $4}')" "wopi_allowlist" "eerste sleutel"
+[ "$(grep -n '^occ config:app:set' "$t/stub/calls" | head -1 | cut -d: -f1)" -gt \
+    "$(grep -n '^occ app:enable' "$t/stub/calls" | tail -1 | cut -d: -f1)" ] || nok "config:app:set voor de installatie van de apps"
+expect_file_has "$t/root/data/conduction-apps.log" "richdocuments: wopi_url set to http://collabora.platform-demo.svc.cluster.local:9980"
+expect_state "$t" "$RD_STATE_OK"
+expect_no_leftovers "$t"
+end "$t"
+
+begin "office: tweede start met dezelfde waarden doet niets"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(wc -l < "$t/stub/calls" | tr -d ' ')" "0" "occ-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "already in desired state (skip)"
+end "$t"
+
+begin "office: een andere allowlist draait de hook opnieuw"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]:0:4}" "RICHDOCUMENTS_WOPI_ALLOWLIST=100.96.0.0/11,10.250.0.0/16"
+expect_eq "$(rd_value "$t" wopi_allowlist)" "100.96.0.0/11,10.250.0.0/16" "wopi_allowlist"
+expect_eq "$(rd_sets "$t")" "5" "config:app:set-aanroepen"
+expect_state "$t" "${RD_STATE_OK/wopi_allowlist=100.96.0.0\/11/wopi_allowlist=100.96.0.0/11,10.250.0.0/16}"
+end "$t"
+
+begin "office: zonder allowlist (ConfigMap ontbreekt) zet de hook niets en faalt luid"
+t="$(new_tenant office-noallow)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]:0:4}"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "RICHDOCUMENTS_WOPI_ALLOWLIST not set"
+expect_file_has "$t/stderr" "conduction-apps ERROR"
+expect_eq "$(cat "$t/stub/enabled/richdocuments" 2>/dev/null || echo uit)" "12.0.4" "richdocuments wel geïnstalleerd"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: allowlist 0.0.0.0/0 wordt geweigerd"
+t="$(new_tenant office-open)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]:0:4}" "RICHDOCUMENTS_WOPI_ALLOWLIST=0.0.0.0/0"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "wopi_allowlist entry '0.0.0.0/0'"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: een URL met een pad of aanhalingsteken wordt geweigerd"
+t="$(new_tenant office-badurl)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "RICHDOCUMENTS_WOPI_URL=http://collabora/'x"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "RICHDOCUMENTS_WOPI_URL"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: richdocuments niet in CONDUCTION_APPS"
+t="$(new_tenant office-noapp)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]:1}" "CONDUCTION_APPS=thematiq"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "richdocuments is not in CONDUCTION_APPS"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: richdocuments niet te installeren (app store weg)"
+t="$(new_tenant office-nostore)"
+echo "1.3.0" > "$t/stub/appstore/thematiq"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "richdocuments: the app is not enabled"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: config:app:set faalt, state blijft ongeschreven"
+t="$(new_tenant office-setfail)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "STUB_APPCONFIG_FAIL=wopi_url"
+expect_file_has "$t/root/data/conduction-apps.log" "occ config:app:set richdocuments wopi_url failed"
+expect_eq "$(rd_value "$t" public_wopi_url)" "(niet gezet)" "public_wopi_url na de fout"
+expect_file_has "$t/stderr" "conduction-apps ERROR"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: zonder Office-env geen config:app:set en geen RICHDOCUMENTS in de state"
+t="$(new_tenant office-none)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "CONDUCTION_APPS=richdocuments thematiq"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_state "$t" "APPS=richdocuments thematiq;OPENCATALOGI_VERSION=;OPENCONNECTOR_VERSION=;OPENREGISTER_VERSION="
 end "$t"
 
 begin "nieuw: before-starting en post-installation zijn dezelfde tekst"
