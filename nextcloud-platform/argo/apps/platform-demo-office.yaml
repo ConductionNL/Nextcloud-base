@@ -48,7 +48,9 @@ spec:
           host: office.demo.commonground.nu
           # Eén regel per tenant met mode: shared (namespace en de host van
           # het tenantbestand). Leeg = de server vertrouwt niemand.
-          wopiHosts: []
+          wopiHosts:
+            - namespace: officeeu-prod
+              host: officeeu.commonground.nu
           # Eén server voor alle demo-tenants: meer ruimte dan een eigen
           # server. Inschatting, niet gemeten.
           resources:
