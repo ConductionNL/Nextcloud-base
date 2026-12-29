@@ -83,8 +83,13 @@ mkdir -p "$STUBS"
 #                STUB_APPCONFIG_DELETE_FAIL=<key> laat dat falen.
 #   config:system:get trusted_domains --output=json  zoals Nextcloud: een
 #                JSON-array als de indexen 0..n-1 zijn, anders een object;
-#                exit 1 als er geen trusted_domains zijn. Opslag: een bestand
-#                per index in $STUB_DIR/trusted/.
+#                exit 1 als er geen trusted_domains zijn (zoals Nextcloud; op
+#                een geinstalleerde instantie staat er altijd minstens één, dus
+#                de hook behandelt dat als fout, en setup_office zet index 0).
+#                Opslag: een bestand per index in $STUB_DIR/trusted/.
+#                STUB_TRUSTED_GET=fail laat de get falen, =noise zet een
+#                PHP-melding voor de JSON op stdout, =garbled geeft geen JSON,
+#                =empty geeft [].
 #   config:system:set trusted_domains <i> --value=<v>  zet index i.
 #   config:system:delete trusted_domains <i>  haalt index i weg (de andere
 #                indexen schuiven niet op).
@@ -149,6 +154,12 @@ case "${1:-}" in
     ;;
   config:system:get)
     [ "${2:-}" = trusted_domains ] || exit 1
+    case "${STUB_TRUSTED_GET:-}" in
+      fail) echo "An unhandled exception has been thrown" >&2; exit 1 ;;
+      garbled) echo "Nextcloud is in maintenance mode"; exit 0 ;;
+      empty) echo "[]"; exit 0 ;;
+      noise) echo "PHP Deprecated:  Creation of dynamic property in /var/www/html/lib/base.php on line 1" ;;
+    esac
     ls "$STUB_DIR/trusted" 2>/dev/null | grep -q . || exit 1
     idx="$(ls "$STUB_DIR/trusted" | sort -n)"
     n=0 list=1
@@ -960,16 +971,19 @@ end "$t"
 # Elke waarde hieronder moet geweigerd worden, met de melding erachter.
 RD_BAD_ALLOW=(
     ",|has an empty entry"
-    " |entry ' '"
+    " |contains whitespace"
     "192.0.2.0/24,|has an empty entry"
     "192.0.2.0/24,,198.51.100.0/24|has an empty entry"
-    "192.0.2.0/24, 198.51.100.0/24|entry ' 198.51.100.0/24'"
+    "192.0.2.0/24, 198.51.100.0/24|contains whitespace"
+    "192.0.2.0/24"$'\n'"0.0.0.0/0|contains whitespace"
+    "192.0.2.0/24"$'\t'"198.51.100.0/24|contains whitespace"
+    "192.0.2.0/24,198.51.100.0/24"$'\n'"|contains whitespace"
     "0.0.0.0/0|entry '0.0.0.0/0'"
     "0.0.0.0/1,128.0.0.0/1|entry '0.0.0.0/1'"
     "203.0.113.0/7|entry '203.0.113.0/7'"
     "999.999.999.999/8|entry '999.999.999.999/8'"
     "192.0.2.256/24|entry '192.0.2.256/24'"
-    "010.0.0.0/8|entry '010.0.0.0/8'"
+    "0192.0.2.0/24|entry '0192.0.2.0/24'"
     "00.0.0.0/8|entry '00.0.0.0/8'"
     "192.0.2.01/32|entry '192.0.2.01/32'"
     "192.0.2.0/024|entry '192.0.2.0/024'"
@@ -978,7 +992,7 @@ RD_BAD_ALLOW=(
     "192.0.2.0/33|entry '192.0.2.0/33'"
     "192.0.2.0|entry '192.0.2.0'"
 )
-begin "office: een ongeldige allowlist wordt geweigerd (leeg item, witruimte, octet > 255, voorloopnul, prefix < /8, geen CIDR)"
+begin "office: een ongeldige allowlist wordt geweigerd (leeg item, witruimte ook een newline, octet > 255, voorloopnul, prefix < /8, geen CIDR)"
 n=0
 for rd_case in "${RD_BAD_ALLOW[@]}"; do
     n=$((n + 1))
@@ -986,6 +1000,7 @@ for rd_case in "${RD_BAD_ALLOW[@]}"; do
     setup_office "$t"
     run_hook "$t" "$NEW_HOOK" "$RD_APPS" "${RD_URLS[@]}" "RICHDOCUMENTS_WOPI_ALLOWLIST=${rd_case%%|*}"
     expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen bij '${rd_case%%|*}'"
+    expect_eq "$(grep -c '^occ config:system:set' "$t/stub/calls" || true)" "0" "config:system:set-aanroepen bij '${rd_case%%|*}'"
     expect_file_has "$t/root/data/conduction-apps.log" "${rd_case#*|}"
     expect_state "$t" "(geen)"
 done
@@ -1093,6 +1108,59 @@ run_hook "$t" "$NEW_HOOK" "$RD_APPS"
 expect_eq "$(rd_value "$t" wopi_url)" "(niet gezet)" "wopi_url bij de volgende start"
 expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
 expect_state "$t" "$RD_BASE_STATE"
+end "$t"
+
+# trusted_domains niet te lezen: nooit schrijven, want next=0 zou de publieke
+# host op index 0 overschrijven.
+for rd_get in fail noise garbled empty; do
+    begin "office: config:system:get trusted_domains geeft '$rd_get', dan ERROR en geen config:system:set of app-config"
+    t="$(new_tenant "office-get-$rd_get")"
+    setup_office "$t"
+    run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "STUB_TRUSTED_GET=$rd_get"
+    expect_eq "$(grep -c '^occ config:system:set' "$t/stub/calls" || true)" "0" "config:system:set-aanroepen"
+    expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+    expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+    expect_file_has "$t/stderr" "conduction-apps ERROR: richdocuments: could not add trusted domain $RD_INTERNAL"
+    expect_state "$t" "(geen)"
+    end "$t"
+done
+
+begin "office uit, trusted_domains niet te lezen: ERROR, niets verwijderd, state blijft, de volgende start ruimt op"
+t="$(new_tenant office-off-get)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS" "STUB_TRUSTED_GET=noise"
+expect_eq "$(grep -c '^occ config:system:delete' "$t/stub/calls" || true)" "0" "config:system:delete-aanroepen"
+expect_file_has "$t/stderr" "could not remove trusted domain $RD_INTERNAL"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 1=$RD_INTERNAL" "trusted_domains"
+expect_state "$t" "$RD_STATE_OK"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains bij de volgende start"
+expect_state "$t" "$RD_BASE_STATE"
+end "$t"
+
+begin "office uit na een run die nooit slaagde: de hook ruimt toch op (marker), ook als de state gelijk is"
+t="$(new_tenant office-off-neverok)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_state "$t" "$RD_BASE_STATE"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "STUB_APPCONFIG_FAIL=wopi_url"
+expect_eq "$(rd_value "$t" wopi_allowlist)" "192.0.2.0/24" "wopi_allowlist na de mislukte run"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 1=$RD_INTERNAL" "trusted_domains na de mislukte run"
+expect_state "$t" "$RD_BASE_STATE"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(cat "$t/rc")" "0" "exitcode"
+for k in wopi_allowlist wopi_url public_wopi_url wopi_callback_url disable_certificate_verification; do
+    expect_eq "$(rd_value "$t" "$k")" "(niet gezet)" "$k na uitzetten"
+done
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+expect_file_has "$t/root/data/conduction-apps.log" "an earlier run did not finish"
+[ ! -e "$t/root/data/.conduction-apps-richdocuments" ] || nok "marker staat er nog"
+expect_state "$t" "$RD_BASE_STATE"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(wc -l < "$t/stub/calls" | tr -d ' ')" "0" "occ-aanroepen bij de start daarna"
 end "$t"
 
 begin "nieuw: before-starting en post-installation zijn dezelfde tekst"
