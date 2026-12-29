@@ -146,22 +146,31 @@ TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project valu
 
 # De keys komen na explode(.), zodat een merge key (`<<: *anker`) niets kan
 # verbergen, uit elk document en uit elke map in een lijst: de git-generator
-# leest een lijst als een rij param-sets. Kan yq het bestand niet lezen, dan is
-# niets uitgesloten en weigeren we het.
+# leest een lijst als een rij param-sets. Ook zonder explode(.), en een merge key
+# zelf (`<<`) op dat niveau is geweigerd: yq laat bij explode(.) een merge key
+# met een inline map (`<<: {metadata: ...}`) vallen, terwijl een YAML-parser als
+# die van Argo hem wel samenvoegt. Kan yq het bestand niet lezen, dan is niets
+# uitgesloten en weigeren we het.
 validate_tenant_reserved_top_level_keys() {
-    local file="$1" keys key reserved has_error=0
-    if ! keys="$(yq eval 'explode(.) | (select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]' "$file" 2>/dev/null)"; then
+    local file="$1" keys raw_keys key reserved has_error=0
+    local levels='(select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]'
+    if ! keys="$(yq eval "explode(.) | $levels" "$file" 2>/dev/null)" \
+        || ! raw_keys="$(yq eval "$levels" "$file" 2>/dev/null)"; then
         log_error "$file: kan de sleutels niet lezen (yq faalt op explode(.)), dus is niet uit te sluiten dat er een gereserveerde top-level sleutel in staat."
         return 1
     fi
     while IFS= read -r key; do
+        if [ "$key" = "<<" ]; then
+            log_error "$file: een merge key (\`<<\`) op het hoogste niveau is niet toegestaan. yq en Argo lezen hem niet altijd gelijk, dus kan hij een gereserveerde sleutel verbergen. Zet tenantinstellingen onder \`tenant:\`."
+            has_error=1
+        fi
         for reserved in "${TENANT_RESERVED_TOP_LEVEL_KEYS[@]}"; do
             if [ "$key" = "$reserved" ]; then
                 log_error "$file: sleutel \`$key\` op het hoogste niveau is niet toegestaan. Een ApplicationSet voegt het tenantbestand samen met de params van de cluster-Secret en andere generators, en deze sleutel kan die overschrijven (bijvoorbeeld de annotaties met adressen). Zet tenantinstellingen onder \`tenant:\`."
                 has_error=1
             fi
         done
-    done <<<"$keys"
+    done < <(printf '%s\n%s\n' "$keys" "$raw_keys" | sort -u)
     return $has_error
 }
 

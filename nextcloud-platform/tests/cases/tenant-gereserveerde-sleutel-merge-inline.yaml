@@ -1,0 +1,14 @@
+---
+tenant:
+  name: canary-accept
+  environment: accept
+  wave: "0"
+  dbType: postgres
+  apps:
+    enabled:
+      - opencatalogi
+      - openconnector
+      - openregister
+# Een merge key met een inline map: yq laat hem bij explode(.) vallen, een
+# YAML-parser als die van Argo voegt metadata wel samen.
+<<: {metadata: {annotations: {nextcloud.platform/apiserver-cidrs: "198.51.100.9/32"}}}
