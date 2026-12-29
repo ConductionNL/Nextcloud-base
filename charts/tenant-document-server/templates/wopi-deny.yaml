@@ -11,7 +11,11 @@
 # ingress-nginx voegt Ingresses voor dezelfde host samen en kiest het langste
 # passende pad, dus deze paden gaan voor op / van de Nextcloud-Ingress. De
 # backend is een Service zonder pods: ingress-nginx antwoordt 503 en het
-# verzoek bereikt Nextcloud niet. Geen snippet-annotaties nodig. Geen tls-blok:
+# verzoek bereikt Nextcloud niet. Dat hangt van ingress-nginx af: Traefik
+# slaat een backend zonder endpoints over zonder allowEmptyServices: true, en
+# dan valt het pad door naar Nextcloud. De klasse moet die van de
+# Nextcloud-Ingress zijn (de ApplicationSet en de suite zorgen daarvoor, zie
+# docs/DOCUMENT-SERVER.md). Geen snippet-annotaties nodig. Geen tls-blok:
 # het certificaat van de host komt van de Nextcloud-Ingress.
 apiVersion: networking.k8s.io/v1
 kind: Ingress

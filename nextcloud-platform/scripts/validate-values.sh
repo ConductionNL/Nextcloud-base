@@ -146,17 +146,31 @@ TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project valu
 
 # De keys komen na explode(.), zodat een merge key (`<<: *anker`) niets kan
 # verbergen, uit elk document en uit elke map in een lijst: de git-generator
-# leest een lijst als een rij param-sets.
+# leest een lijst als een rij param-sets. Ook zonder explode(.), en een merge key
+# zelf (`<<`) op dat niveau is geweigerd: yq laat bij explode(.) een merge key
+# met een inline map (`<<: {metadata: ...}`) vallen, terwijl een YAML-parser als
+# die van Argo hem wel samenvoegt. Kan yq het bestand niet lezen, dan is niets
+# uitgesloten en weigeren we het.
 validate_tenant_reserved_top_level_keys() {
-    local file="$1" key reserved has_error=0
+    local file="$1" keys raw_keys key reserved has_error=0
+    local levels='(select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]'
+    if ! keys="$(yq eval "explode(.) | $levels" "$file" 2>/dev/null)" \
+        || ! raw_keys="$(yq eval "$levels" "$file" 2>/dev/null)"; then
+        log_error "$file: kan de sleutels niet lezen (yq faalt op explode(.)), dus is niet uit te sluiten dat er een gereserveerde top-level sleutel in staat."
+        return 1
+    fi
     while IFS= read -r key; do
+        if [ "$key" = "<<" ]; then
+            log_error "$file: een merge key (\`<<\`) op het hoogste niveau is niet toegestaan. yq en Argo lezen hem niet altijd gelijk, dus kan hij een gereserveerde sleutel verbergen. Zet tenantinstellingen onder \`tenant:\`."
+            has_error=1
+        fi
         for reserved in "${TENANT_RESERVED_TOP_LEVEL_KEYS[@]}"; do
             if [ "$key" = "$reserved" ]; then
                 log_error "$file: sleutel \`$key\` op het hoogste niveau is niet toegestaan. Een ApplicationSet voegt het tenantbestand samen met de params van de cluster-Secret en andere generators, en deze sleutel kan die overschrijven (bijvoorbeeld de annotaties met adressen). Zet tenantinstellingen onder \`tenant:\`."
                 has_error=1
             fi
         done
-    done < <(yq eval 'explode(.) | (select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]' "$file" 2>/dev/null)
+    done < <(printf '%s\n%s\n' "$keys" "$raw_keys" | sort -u)
     return $has_error
 }
 
@@ -757,6 +771,19 @@ validate_document_server_fields() {
                 has_error=1
             fi
         done
+        # De Application demo-office leest wopiHosts van `release`. Volgt
+        # de tenant een andere revisie (wave 0: HEAD, environment accept:
+        # release-accept), dan wijst zijn Nextcloud een promotie eerder naar
+        # de demo-server dan zijn alias group er staat, en bij verwijderen
+        # vertrouwt de server hem een promotie te lang. Dezelfde regel als
+        # targetRevision in de ApplicationSets.
+        local wave env
+        wave=$(yq eval '.tenant.wave // "" | tostring' "$file" 2>/dev/null)
+        env=$(yq eval '.tenant.environment // ""' "$file" 2>/dev/null)
+        if [ "$wave" = "0" ] || [ "$env" = "accept" ]; then
+            log_error "$file: tenant.components.documentServer.mode: shared kan alleen voor een tenant op \`release\` (niet wave 0, niet environment: accept). De gedeelde demo-server leest wopiHosts van \`release\`, dus deze tenant zou een promotie eerder of later live gaan dan zijn regel daar. Gebruik mode: dedicated."
+            has_error=1
+        fi
     fi
 
     local host

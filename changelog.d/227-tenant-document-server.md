@@ -16,31 +16,39 @@ naast de tenant, met de app `richdocuments`.
   `nextcloud.platform/document-server`) en de tenantbestanden, met een
   post-selector op `enabled` en `retry`. De allowlist komt uit de annotatie
   `nextcloud.platform/pod-cidrs` op die Secret; er staat geen clusteradres in
-  de repo. Zonder annotatie rendert de chart niet. Een tenantbestand kan die
-  annotatie niet zelf meegeven: `validate-values.sh` weigert in elk
-  tenantbestand de top-level sleutels die in de matrix een param van de
-  cluster-Secret kunnen overschrijven of aanvullen (`metadata`, `name`,
-  `nameNormalized`, `server`, `project`, `values`, `demoTenant`, `reason`,
-  `path`, `allowlist`).
+  de repo. Zonder annotatie rendert de chart niet, ook niet als de Secret
+  helemaal geen annotaties heeft; de rest van de ApplicationSet blijft dan
+  werken. Een tenantbestand kan die annotatie niet zelf meegeven:
+  `validate-values.sh` weigert in elk tenantbestand de top-level sleutels die
+  in de matrix een param van de cluster-Secret kunnen overschrijven of
+  aanvullen (`metadata`, `name`, `nameNormalized`, `server`, `project`,
+  `values`, `demoTenant`, `reason`, `path`, `allowlist`). De WOPI-Ingress
+  krijgt de ingress-klasse van de Nextcloud-Ingress.
 - `nextcloud-tenants`: alleen voor zo'n tenant vier env-vars voor de hook en
   het interne trusted domain. Alle bestaande tenants renderen byte-gelijk.
 - Conduction-apps-hook (`values/common.yaml`): zet met
   `occ config:app:set richdocuments` `wopi_allowlist`, `wopi_url`,
   `public_wopi_url`, `wopi_callback_url` en
   `disable_certificate_verification=no`, en voegt het interne trusted domain
-  toe. Alle waarden worden eerst gecontroleerd (allowlist /8 tot en met /32,
-  octetten 0 tot en met 255 zonder voorloopnul, publieke URL `https://`); bij uitzetten ruimt de hook de sleutels en het
-  trusted domain op en zet hij `richdocuments` uit als die ook uit de
-  applijst ging.
+  toe, alleen op basis van een gelezen `trusted_domains` (faalt `occ` of
+  geeft het geen lijst, dan een ERROR en niets geschreven). Alle waarden
+  worden eerst gecontroleerd (allowlist /8 tot en met /32, octetten 0 tot en
+  met 255 zonder voorloopnul, eerste octet niet 0, nergens witruimte, ook
+  geen newline; publieke URL `https://`). Bij uitzetten ruimt de hook de
+  sleutels en het trusted domain op, ook na een run die nooit slaagde (een
+  markerbestand in `data/`), en zet hij `richdocuments` uit als die ook uit
+  de applijst ging.
 - `validate-values.sh` controleert de sleutel (richdocuments verplicht,
   Nextcloud 31 t/m 35, image-tag met digest, resources, botsende
   office-hosts, een eigen host op een eigen domein). Nieuwe suite
   `nextcloud-platform/tests/run-document-server-tests.sh`, gedraaid door
-  `scripts/verify.sh` met `BASE_REF=origin/main` als die ref er is.
+  `scripts/verify.sh`; de vergelijking met `main` (`DOCSERVER_PARITY=1`)
+  alleen zolang `main` de chart nog niet heeft.
 - Docs: `docs/DOCUMENT-SERVER.md` (met "Waarom zo" en "Gemeten"), sectie in
   `docs/ADDING-TENANT.md`.
 
 Platformwijziging (ApplicationSet, hook in `values/common.yaml`): mergen ma tot
 do na 17:00. Eerst promoveren naar `release`, dan
 `nextcloud-platform-bootstrap` handmatig syncen. Het platform zet eenmalig het
-label en de annotatie op de cluster-Secret. Niet op een cluster gedraaid.
+label en de annotatie op de cluster-Secret, eerst de annotatie: de hele
+podrange van de shoot, niet de /24's per node. Niet op een cluster gedraaid.

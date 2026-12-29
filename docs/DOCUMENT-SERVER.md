@@ -85,10 +85,18 @@ staat; dus ook voor een tenant die al draaide) en zet daarna met
 | `wopi_callback_url` | `http://nextcloud.<namespace>.svc.cluster.local:8080` | Collabora naar Nextcloud (ophalen, opslaan) |
 | `disable_certificate_verification` | `no` | blijft uit |
 
+Het interne adres schrijft hij alleen op basis van een gelezen lijst: faalt
+`occ config:system:get trusted_domains`, of geeft het iets anders dan een
+JSON-lijst of -map van hosts (bijvoorbeeld een PHP-melding ervoor), of geen
+enkele entry, dan logt hij een ERROR en schrijft hij niets. Een
+geïnstalleerde Nextcloud heeft altijd minstens de publieke host op index 0;
+zonder gelezen lijst zou de volgende vrije index 0 zijn, en dan zou de hook
+die publieke host overschrijven.
+
 Eerst controleert de hook alle vier. Ontbreekt er een, is een entry van de
 allowlist geen IPv4-CIDR van /8 tot en met /32 (met octetten tot en met 255,
 zonder voorloopnul in een octet of de prefix, niet beginnend met 0, zonder
-witruimte of lege entries), of is `public_wopi_url` geen `https://`,
+witruimte (ook geen newline) of lege entries), of is `public_wopi_url` geen `https://`,
 dan logt hij een ERROR, zet hij niets en probeert hij het bij de volgende
 start opnieuw. Daarna zet hij de sleutels een voor een, de allowlist eerst.
 Faalt een `occ`-aanroep halverwege, dan blijven de sleutels ervoor staan, wordt
@@ -98,10 +106,12 @@ opnieuw draaien. Een beheerder die ze in de app wijzigt, wordt pas
 overschreven als de waarden in git veranderen.
 
 Tenants zonder de sleutel renderen byte voor byte gelijk aan `main`.
-`run-document-server-tests.sh` toetst dat met `BASE_REF=origin/main`, en
-`scripts/verify.sh` zet die als `origin/main` er is (in CI wel). Het is een
-meting voor de merge: na de merge is `main` de werkboom zelf en vergelijkt de
-toets niets meer.
+`run-document-server-tests.sh` toetst dat met `DOCSERVER_PARITY=1
+BASE_REF=origin/main`. Het is een eenmalige meting voor de PR die de sleutel
+invoert: `scripts/verify.sh` zet beide alleen zolang `origin/main` de chart
+`charts/tenant-document-server` nog niet heeft, dus in de CI van die PR wel en
+daarna niet meer. Een latere PR die het values-blok van `nextcloud-tenants`
+voor alle tenants verandert, faalt er dan niet op.
 
 ## De allowlist (platform, per cluster)
 
@@ -120,13 +130,21 @@ cluster-Secret voor `in-cluster` is, zodat je hem niet overschrijft:
 kubectl -n argocd get secret -l argocd.argoproj.io/secret-type=cluster
 ```
 
-Bestaat hij, zet dan het label en de annotatie erop:
+Bestaat hij, zet dan eerst de annotatie en daarna het label erop. Andersom
+staat er even een gelabelde Secret zonder annotatie, en dan levert de
+ApplicationSet voor die tijd niets op:
 
 ```bash
-kubectl -n argocd label secret <naam-van-de-secret> nextcloud.platform/document-server=true
 kubectl -n argocd annotate secret <naam-van-de-secret> \
   nextcloud.platform/pod-cidrs="<pod-CIDR>[,<pod-CIDR>]"
+kubectl -n argocd label secret <naam-van-de-secret> nextcloud.platform/document-server=true
 ```
+
+Zet het label op die ene Secret en op geen andere: de Application gaat altijd
+naar `https://kubernetes.default.svc`, dus de adressen moeten die van dit
+cluster zijn. Met twee gelabelde Secrets geeft de matrix elke tenant twee keer
+onder dezelfde naam `nc-<tenant>-document-server`; dan faalt de
+ApplicationSet, of komen de pod-netwerken van het andere cluster hier terecht.
 
 Bestaat hij niet, maak hem dan zo:
 
@@ -147,26 +165,38 @@ stringData:
 ```
 
 De waarde: de IPv4-CIDR's van het pod-netwerk, gescheiden door een komma,
-zonder spaties: de cluster-CIDR van de CNI, niet de /24 per node (die
-verandert met elke nieuwe node). Elke entry /8 tot en met /32, zonder
-voorloopnul in een octet of de prefix.
+zonder spaties. Neem de hele podrange van de shoot, niet de /24's per node uit
+`spec.podCIDRs`:
+
+```bash
+kubectl get cm -n kube-system shoot-info -o jsonpath='{.data.podNetwork}'
+```
+
+De /24's per node wisselen zodra Gardener nodes vervangt of de autoscaler er
+een toevoegt, en een Collabora-pod op zo'n nieuwe node valt dan buiten de
+allowlist. Elke entry /8 tot en met /32, zonder voorloopnul in een octet of de
+prefix, eerste octet niet 0.
 
 Het faalt dicht:
 
 - **Geen Secret of geen label:** de matrix levert niets op, dus geen
   `nc-<tenant>-document-server`. Nextcloud start gewoon; de hook logt een
   ERROR omdat de allowlist ontbreekt en zet Office niet aan.
-- **Geen of een lege annotatie:** de lijst wordt `[]` (`index` met `default
-  ""`, zodat `splitList` nooit op nil draait), en de chart weigert te renderen.
-  De Application staat dan zichtbaar op fout in Argo.
+- **Geen of een lege annotatie:** de lijst wordt `[]` en de chart weigert te
+  renderen. De Application staat dan zichtbaar op fout in Argo. Dat geldt ook
+  als de Secret helemaal geen annotaties heeft: de clusters-generator laat
+  `.metadata.annotations` dan weg (argo-cd v3.4.6), en de template begint
+  daarom met een lege map (`default dict`), zodat `index` nooit op nil draait
+  en de rest van de ApplicationSet blijft werken.
 - **Een tenantbestand dat zelf een annotatie meegeeft:** `validate-values.sh`
   weigert in elk tenantbestand de top-level sleutels die in de matrix een
   param van de cluster-Secret kunnen overschrijven of aanvullen (`metadata`,
   `name`, `nameNormalized`, `server`, `project`, `values`, en `demoTenant`,
   `reason`, `path`, `allowlist`). Zie [Waarom zo](#waarom-zo).
 - **Een foute entry** (witruimte, octet boven 255, een voorloopnul zoals
-  `010.0.0.0/8`, prefix korter dan /8, geen IPv4): de chart weigert te
-  renderen, en de hook zou hem ook weigeren. Een voorloopnul is dubbelzinnig,
+  `0192.0.2.0/24`, prefix korter dan /8, geen IPv4): de chart weigert te
+  renderen, en de hook zou hem ook weigeren (die weigert elke witruimte in de
+  hele waarde, ook een newline, voor hij splitst). Een voorloopnul is dubbelzinnig,
   omdat sommige parsers hem als octaal lezen.
 
 Nextcloud krijgt de allowlist als env uit de ConfigMap
@@ -207,6 +237,22 @@ doet, maar die endpoints vragen al een adres uit de allowlist). Federatief
 bewerken, waarbij de Collabora van een andere Nextcloud deze tenant via de
 publieke host aanroept, werkt hierdoor niet.
 
+Dit hangt van twee dingen af:
+
+- **Dezelfde controller als de Nextcloud-Ingress.** De ApplicationSet zet de
+  klasse van de WOPI-Ingress op `ingress.className` uit het tenantbestand als
+  dat er een geeft, en anders geldt de chart-default. De suite eist dat die
+  default gelijk is aan `ingress.className` in `values/common.yaml`, en dat
+  geen env-, db- of canary-bestand een andere zet. Verandert de klasse in
+  `values/common.yaml`, dan faalt de suite tot de chart-default meeverandert;
+  zet een tenant hem zelf, dan neemt de ApplicationSet hem over.
+- **Een 503 voor een Service zonder endpoints.** ingress-nginx doet dat. Een
+  andere controller hoeft dat niet: de Kubernetes Ingress-provider van Traefik
+  slaat een backend zonder endpoints over tenzij `allowEmptyServices: true`
+  aan staat, en dan valt het pad door naar `/` van Nextcloud (zo bekend uit
+  de review, niet nagelezen in de broncode van Traefik en niet gemeten). Op Traefik dus `allowEmptyServices: true`, of
+  een expliciete deny-middleware op deze paden, voor de klasse wisselt.
+
 Grens: dit staat op de Ingress. Een tenant achter de Gateway API-route
 (`tenant.gateway.nextcloud: true`) zou het pad open laten; de validator
 weigert die combinatie tot de route dezelfde regel heeft.
@@ -230,7 +276,8 @@ weigert die combinatie tot de route dezelfde regel heeft.
 - Externe data in een document (`net.lok_allow`, bv. `=WEBSERVICE()` of een
   afbeelding via een URL): niet gezet, het image heeft een lege sectie. Een
   document mag dan alleen data halen bij de hosts en aliassen van de alias
-  groups en bij de host waar het vandaan komt; geen privé-ranges (gemeten).
+  groups en bij de host waar het vandaan komt; geen privé-ranges (volgens
+  `coolwsd.xml` en de startlog; niet gemeten met een document).
   Bij `dedicated` is dat de eigen Nextcloud (intern en publiek), bij `shared`
   de Nextcloud van elke demo-tenant in `wopiHosts`.
 - Geen database, geen PVC: open documenten staan in de schrijflaag van de
@@ -239,7 +286,8 @@ weigert die combinatie tot de route dezelfde regel heeft.
   (een `emptyDir` met `sizeLimit` 1Gi); boven de limit zet de kubelet de pod
   eruit.
 - `strategy: Recreate`, één replica: bij een update stopt de oude pod eerst en
-  start de nieuwe daarna. Er draaien nooit twee pods met hetzelfde document
+  start de nieuwe daarna. Een update is elke wijziging van de pod-template,
+  ook van `wopiHosts`: de alias groups staan als env in de pod. Er draaien nooit twee pods met hetzelfde document
   open; de prijs is een korte pauze zonder editor. `upstream-hash-by:
   $arg_WOPISrc` op de Ingress telt pas als er ooit meer replica's komen.
   Websockets gaan door ingress-nginx; de timeouts staan op een uur.
@@ -286,7 +334,12 @@ tenant:
 | Nextcloud | dezelfde vier waarden, met de host en het interne adres van de demo-server; `wopi_callback_url` blijft de eigen Nextcloud |
 
 Een demo-tenant erbij is twee wijzigingen in één PR: het tenantbestand en een
-regel in `wopiHosts` in `values-demo-office.yaml`.
+regel in `wopiHosts` in `values-demo-office.yaml`, achteraan. Elke wijziging
+van `wopiHosts` (erbij, eraf, andere volgorde) verandert de env van de pod, en
+door `Recreate` herstart dan de gedeelde server: open documenten van alle
+demo's sluiten en coolwsd schrijft ze bij het stoppen terug. Doe het dus niet
+tijdens een demo. `aliasgroupN` volgt de volgorde in het bestand; de suite
+vergelijkt in die volgorde.
 `run-document-server-tests.sh` eist dat `wopiHosts` precies de tenants met
 `mode: shared` noemt, met hun eigen host. `host`, `imageTag` en `resources`
 gelden niet bij `shared`; de validator weigert ze.
@@ -295,8 +348,14 @@ Zo'n PR is geen tenant-PR: `values-demo-office.yaml` staat buiten
 `values/tenants/`, dus `classify-change.sh` maakt er `platform` van, met het
 merge-venster dat daarbij hoort. Een handmatige sync van
 `nextcloud-platform-bootstrap` is niet nodig: de Application `demo-office`
-leest zijn values van `release`, net als de tenant, dus beide gaan live bij
-dezelfde promotie.
+leest zijn values van `release`. Een shared tenant moet daarom zelf ook op
+`release` staan (niet wave 0, die volgt `HEAD`, en niet `environment:
+accept`, die volgt `release-accept`); de validator weigert `mode: shared`
+anders. Dan gaan het tenantbestand en zijn regel in `wopiHosts` live bij
+dezelfde promotie. Voor een tenant op een andere revisie zou Nextcloud een
+promotie eerder naar de demo-server wijzen dan zijn alias group er staat, en
+bij verwijderen zou de server hem een promotie te lang vertrouwen. Zo'n
+tenant krijgt `dedicated`.
 
 De Application `demo-office` zelf komt er één keer bij met een handmatige sync
 van `nextcloud-platform-bootstrap` (die leest `argo/` van `HEAD`). Tot de
@@ -316,9 +375,11 @@ toe, en Collabora heeft geen van beide nodig.
   elk in een eigen kit-proces met een Landlock-jail (zie "De server zelf"),
   niet in een eigen namespace of chroot.
 - **Een document kan de andere demo-Nextclouds aanroepen.** Externe data mag
-  van elke host in de alias groups komen (`net.lok_allow`, gemeten), dus een
+  van elke host in de alias groups komen (`net.lok_allow`, volgens
+  `coolwsd.xml` en de startlog; niet gemeten met een document), dus een
   document uit de ene demo kan adressen op de Nextcloud van een andere demo
-  laten ophalen, zonder inlog. Andere adressen in het cluster niet.
+  laten ophalen, zonder inlog. Andere adressen in het cluster volgens diezelfde
+  bronnen niet.
 - **De allowlist is breed.** Het pod-netwerk staat in `wopi_allowlist` van elke
   demo-Nextcloud, dus ook andere pods in het cluster passeren die grens; het
   access token blijft nodig. Van buiten is het WOPI-pad dicht.
@@ -341,8 +402,8 @@ Daarom nooit voor een klant-tenant.
   voorbeeld in); en
   `richdocuments` heeft releases voor elke Nextcloud van 31 t/m 35. De
   afweging: Microsoft OOXML-bestanden komen minder getrouw door dan in een
-  editor die op OOXML gebouwd is. Robert stelde Collabora voor; Ruben ging op
-  28 december akkoord.
+  editor die op OOXML gebouwd is. Besloten op 28 december 2026, in de review
+  van deze PR.
 - **CODE, gedeeld voor demo's.** CODE is de gratis editie van Collabora Online
   en genoeg voor demo-werkplekken zonder klantdata. Eén server voor alle demo's
   kost één keer geheugen in plaats van één keer per demo. Klant-tenants krijgen
@@ -358,7 +419,7 @@ Daarom nooit voor een klant-tenant.
   van een gewone host zelf en vergelijkt letterlijk; een alias die al `\.`
   bevat, leest hij niet meer als host en poort, en die matcht dan nooit.
 - **De allowlist uit een annotatie op de cluster-Secret.** Een clusteradres
-  hoort niet in deze publieke repo (Robert, #229). Een annotatie op de
+  hoort niet in deze publieke repo (review van #229). Een annotatie op de
   cluster-Secret is een plek die het platform één keer per cluster zet, die
   Argo zelf kan lezen, en die dicht faalt als hij ontbreekt. Alleen
   `nextcloud-tenant-document-server` krijgt de matrix: de allowlist heeft één
@@ -370,7 +431,9 @@ Daarom nooit voor een klant-tenant.
   de params van de twee kinderen van een matrix samen met mergo, met
   overschrijven en diep in geneste maps; het eerste kind wint. Hier is dat de
   clusters-generator, dus een annotatie die op de Secret staat, wint van het
-  tenantbestand. Maar een annotatie die op de Secret ontbreekt, vult een
+  tenantbestand, behalve als hij leeg is: mergo `WithOverride` overschrijft
+  niet met een nulwaarde, dus een lege `""` op de Secret laat de waarde uit
+  het tenantbestand staan. Maar een annotatie die op de Secret ontbreekt, vult een
   tenantbestand met `metadata.annotations."nextcloud.platform/pod-cidrs"`
   gewoon aan, en dan komt de allowlist toch uit git (en is het een
   tenantwijziging voor `classify-change.sh`). Daarom weigert
@@ -398,9 +461,12 @@ Daarom nooit voor een klant-tenant.
   beter dan dat.
 - **Probes op `/`.** Dat gebruikt de Helm-chart van Collabora zelf. `/livez` en
   `/readyz` bestaan ook, maar wat ze verschillend doen, hebben we niet gemeten.
-- **De values van de demo-server in de chartmap.** Een nieuwe demo-tenant gaat
-  dan met dezelfde promotie live als zijn regel in `wopiHosts`, zonder
-  handmatige bootstrap-sync. Een PR blijft het `platform`, net als in `argo/`.
+- **De values van de demo-server in de chartmap.** Een nieuwe demo-tenant op
+  `release` gaat dan met dezelfde promotie live als zijn regel in `wopiHosts`,
+  zonder handmatige bootstrap-sync. Dezelfde revisieregel voor `demo-office`
+  als voor de tenants kan niet: één server bedient tenants op verschillende
+  revisies. Daarom beperkt de validator `shared` tot tenants op `release`; geen
+  bestaand tenantbestand gebruikt `shared`. Een PR blijft het `platform`, net als in `argo/`.
 - **App-config via de install-hook.** `richdocuments` leest zijn instellingen
   uit de app-config, niet uit `config.php`, en het platform heeft nog geen
   mechanisme voor app-config per tenant. De hook draait al bij elke start, is
@@ -415,7 +481,10 @@ Daarom nooit voor een klant-tenant.
 
 Zet `enabled: false` (of haal de component weg). Bij de volgende start van
 Nextcloud ziet de hook dat de Office-env weg is terwijl de vorige state hem
-had, en dan:
+had, of terwijl het bestand `data/.conduction-apps-richdocuments` er staat.
+Dat bestand schrijft de hook voor hij de eerste Office-instelling zet, met de
+callback-URL erin, en hij haalt het weg na het opruimen. Zo ruimt hij ook op
+na een run die halverwege faalde en dus nooit een state schreef. Dan:
 
 - verwijdert hij de vijf sleutels uit de app-config van `richdocuments`;
 - haalt hij `nextcloud.<namespace>.svc.cluster.local` uit `trusted_domains`;
@@ -424,8 +493,10 @@ had, en dan:
   log en een waarschuwing van de validator.
 
 Haal dus ook `richdocuments` uit `apps.enabled`, en bij `shared` de regel uit
-`wopiHosts`. Lukt een stap niet, dan wordt de state niet geschreven en
-probeert de volgende start het opnieuw.
+`wopiHosts` (dat herstart de gedeelde server, zie hierboven). Lukt een stap
+niet, dan wordt de state niet geschreven en probeert de volgende start het
+opnieuw. Kan `occ` `trusted_domains` niet als lijst geven, dan haalt de hook
+niets weg en logt hij een ERROR.
 
 De Application verdwijnt, maar door `preserveResourcesOnDeletion: true`
 blijven de Deployment, de Services, de Ingresses en de ConfigMap staan.
@@ -443,6 +514,19 @@ Op 28 december 2026, op een laptop: Docker 29.1.3, kernel
 6.6.87.2-microsoft-standard-WSL2, met de Docker-default voor seccomp (die lijkt
 op `RuntimeDefault` van containerd, maar is niet dezelfde). Niet op een
 cluster-node.
+
+Herhalen: `nextcloud-platform/tests/manual/measure-collabora.sh` (met de hand,
+niet in CI). Het script leest `coolwsd.xml` uit het image (`docker create` en
+`docker cp`, het image heeft geen shell), start coolwsd zoals de chart, zet een
+Docker-netwerk op met een nep-WOPI-host (`fake-wopi.php`, PHP onder de namen
+hieronder), opent documenten over de websocket (`ws-load.py`: `coolclient 0.1`
+en dan `load url=<WOPISrc>`), draait de probes met `curl` en start coolwsd
+onder een seccomp-profiel dat `landlock_*` weigert. Op 29 december 2026 op
+dezelfde laptop gedraaid; elke uitkomst hieronder kwam opnieuw zo uit, plus de
+rij met de verkeerde poort. Het seccomp-profiel van het script is een
+allow-profiel dat alleen `unshare` en `landlock_*` weigert, niet de
+Docker-default met de landlock-regel erbij; met `SECCOMP_BASE=<json>` geef je
+het een eigen basisprofiel.
 
 **Image.** `docker.io/collabora/code:26.04.7.1.1@sha256:4bd55e0ce1d019bd491c661136c69eac51d8e2d0b273ce3d3da33f54f2fc798d`
 (manifest list, amd64 en arm64). Entrypoint
@@ -493,6 +577,7 @@ Adding trusted WOPI host: [other\.example\.org] on port 18080
 | `otherxexample.org` | geweigerd |
 | `cloud.example.org` (alias met `\.`) | geweigerd: de hele tekst met schema werd de host |
 | `cloudxexample.org` | geweigerd |
+| `wopi.host` op poort 18081 in plaats van 18080 | geweigerd; de nep-host kreeg niets (29 december, met het script) |
 
 Dus: coolwsd escapet de punten van een gewone host en alias zelf en vergelijkt
 letterlijk, met de poort als die er staat. Een alias die al `\.` bevat, matcht

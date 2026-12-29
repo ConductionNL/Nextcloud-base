@@ -15,19 +15,22 @@
 # tussenmaps (pad_tenant); de uitvoer verandert daar niet door, want elk
 # gebruik staat achter een default.
 #
-# Met BASE_REF=<git-ref> rendert de suite ook het values-blok van
-# nextcloud-tenants voor elk tenantbestand op die ref en op de werkboom, en
-# eist dat tenants zonder documentServer byte voor byte gelijk blijven.
-# scripts/verify.sh zet BASE_REF=origin/main als die ref er is (in CI met
-# fetch-depth 0). Dat is een meting voor de merge: na de merge is origin/main
-# de werkboom zelf en zegt de vergelijking niets meer. Zonder BASE_REF meldt
-# de suite SKIP.
+# Met DOCSERVER_PARITY=1 en BASE_REF=<git-ref> rendert de suite ook het
+# values-blok van nextcloud-tenants voor elk tenantbestand op die ref en op de
+# werkboom, en eist dat tenants zonder documentServer byte voor byte gelijk
+# blijven. Dat is een eenmalige meting voor de PR die documentServer invoert:
+# een latere PR mag dat blok voor alle tenants legitiem veranderen (een
+# generieke pin bijvoorbeeld), en zou dan op deze vergelijking falen.
+# scripts/verify.sh zet beide alleen zolang origin/main de chart
+# charts/tenant-document-server nog niet heeft; daarna nooit meer vanzelf.
+# Anders meldt de suite SKIP.
 #
 # De matrix met de clusters-generator in nextcloud-tenant-document-server
-# modelleert de suite door .metadata.annotations naast .tenant in de invoer te
-# zetten, zoals Argo de parameters van beide generators samenvoegt. Of Argo
-# de matrix zo uitrekent, toetst `argocd appset generate` op het cluster; dat
-# draait deze suite niet.
+# modelleert de suite door .metadata (de labels, en .annotations alleen als de
+# Secret er heeft, zoals de clusters-generator het doet) naast .tenant in de
+# invoer te zetten, zoals Argo de parameters van beide generators samenvoegt.
+# Of Argo de matrix zo uitrekent, toetst `argocd appset generate` op het
+# cluster; dat draait deze suite niet.
 #
 # Writes: alleen in een eigen mktemp-map
 # Idempotent: ja
@@ -35,7 +38,7 @@
 #
 # Usage:
 #   ./run-document-server-tests.sh
-#   BASE_REF=origin/main ./run-document-server-tests.sh
+#   DOCSERVER_PARITY=1 BASE_REF=origin/main ./run-document-server-tests.sh
 
 set -euo pipefail
 
@@ -107,8 +110,13 @@ render_values() { # <appset-bestand> <yq-pad naar values> <tenantbestand> [pod-c
     printf 'apiVersion: v2\nname: appset-values\nversion: 0.0.0\n' >"$c/Chart.yaml"
     { printf '{{- with .Values }}\n'; yq -r "$2" "$1"; printf '{{- end }}\n'; } >"$c/templates/values.yaml"
     pad_tenant "$3" >"$WORK/padded.yaml"
-    # "-": de cluster-Secret zonder de annotatie.
+    # "-": de cluster-Secret zonder annotaties. De clusters-generator laat
+    # .metadata.annotations dan helemaal weg (argo-cd v3.4.6,
+    # applicationset/generators/cluster.go zet hem alleen bij len > 0); alleen
+    # de labels staan er. "{}": een lege annotatiemap.
     if [ "${4:--}" = "-" ]; then
+        yq -i '.metadata = {"labels": {"argocd.argoproj.io/secret-type": "cluster", "nextcloud.platform/document-server": "true"}}' "$WORK/padded.yaml"
+    elif [ "$4" = "{}" ]; then
         yq -i '.metadata.annotations = {}' "$WORK/padded.yaml"
     else
         CIDRS="$4" yq -i '.metadata.annotations["nextcloud.platform/pod-cidrs"] = strenv(CIDRS)' "$WORK/padded.yaml"
@@ -206,6 +214,19 @@ check "geen content_security_policy" test -z "$(sel 'select(.kind == "Deployment
 check "wel mode groups" grep -qF -- '--o:storage.wopi.alias_groups[@mode]=groups' "$WORK/none.yaml"
 finish
 
+start "chart: twee wopiHosts geven aliasgroup1 en aliasgroup2 in de volgorde van de lijst, en één frame-ancestors met beide hosts"
+helm template t "$CHART" -n platform-demo "${BASE[@]}" --set documentServer.host=office.demo.commonground.nu \
+    --set documentServer.tenantConfig=false \
+    --set-json 'documentServer.wopiHosts=[{"namespace":"zeta-demo","host":"zeta.demo.commonground.nu"},{"namespace":"alfa-demo","host":"alfa.demo.commonground.nu"}]' \
+    >"$WORK/two.yaml"
+two_env() { sel "select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" "$WORK/two.yaml"; }
+check "aliasgroup1 = eerste regel" test "$(two_env aliasgroup1)" = "http://nextcloud.zeta-demo.svc.cluster.local:8080,https://zeta.demo.commonground.nu:443"
+check "aliasgroup2 = tweede regel" test "$(two_env aliasgroup2)" = "http://nextcloud.alfa-demo.svc.cluster.local:8080,https://alfa.demo.commonground.nu:443"
+check "geen aliasgroup3" test -z "$(two_env aliasgroup3)"
+check "frame-ancestors met beide hosts, gescheiden door een spatie" test "$(two_env content_security_policy)" = \
+    "frame-ancestors https://zeta.demo.commonground.nu https://alfa.demo.commonground.nu"
+finish
+
 start "chart: losse tag of tag zonder digest rendert niet"
 expect_fail 'geen vaste versie met digest' "${ON[@]}" --set documentServer.image.tag=latest
 expect_fail 'geen vaste versie met digest' "${ON[@]}" --set documentServer.image.tag=26.04.7.1.1
@@ -219,7 +240,7 @@ expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json
 expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["203.0.113.0/1"]'
 expect_fail 'de prefix moet /8 tot en met /32 zijn' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["203.0.113.0/7"]'
 expect_fail 'een adres dat met 0 begint' "${ON_NOCIDR[@]}" --set-json 'wopiAllowlist.cidrs=["0.0.0.1/8"]'
-for bad in 999.1.1.1/8 192.0.2.256/24 010.0.0.0/8 00.0.0.0/8 192.0.2.01/32 192.0.002.0/24 192.0.2.0/024 192.0.2.0/08; do
+for bad in 999.1.1.1/8 192.0.2.256/24 0192.0.2.0/24 00.0.0.0/8 192.0.2.01/32 192.0.002.0/24 192.0.2.0/024 192.0.2.0/08; do
     expect_fail 'zonder voorloopnul in een octet of de prefix' "${ON_NOCIDR[@]}" --set-json "wopiAllowlist.cidrs=[\"$bad\"]"
 done
 check "203.0.113.255/32, 198.51.100.0/8 en 192.0.2.10/24 renderen" helm template t "$CHART" -n officeeu-prod "${ON_NOCIDR[@]}" \
@@ -296,6 +317,7 @@ start "demo-Application: wopiHosts noemt precies de tenants met mode: shared"
 want="$(shared_tenants)"
 have="$(yq -r '.documentServer.wopiHosts[] | .namespace + " " + .host' "$DEMO_VALUES" | sort)"
 check "wopiHosts = tenants met mode: shared (verwacht: '${want//$'\n'/, }', staat er: '${have//$'\n'/, }')" test "$want" = "$have"
+# aliasgroupN volgt de volgorde in het bestand, niet de gesorteerde lijst.
 n=0
 while read -r ns h; do
     [ -n "$ns" ] || continue
@@ -303,7 +325,7 @@ while read -r ns h; do
     check "aliasgroup$n voor $ns" test "$(sel "select(.kind == \"Deployment\") | .spec.template.spec.containers[0].env[] | select(.name == \"aliasgroup$n\") | .value" "$WORK/demo.yaml")" = \
         "http://nextcloud.${ns}.svc.cluster.local:8080,https://${h}:443"
     check "frame-ancestors noemt $h" grep -qF "https://$h" <(sel 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "content_security_policy") | .value' "$WORK/demo.yaml")
-done <<<"$have"
+done < <(yq -r '.documentServer.wopiHosts[] | .namespace + " " + .host' "$DEMO_VALUES")
 finish
 
 # ---------------------------------------------------------------------------
@@ -351,9 +373,16 @@ helm template t "$CHART" -n officeeu-prod -f "$WORK/v-min.yaml" >"$WORK/m-min.ya
 check "ConfigMap met beide" test "$(sel 'select(.kind == "ConfigMap") | .data.wopi_allowlist' "$WORK/m-min.yaml")" = "192.0.2.0/24,198.51.100.0/24"
 finish
 
-start "appset document server: zonder annotatie wordt de lijst [] en rendert de chart niet"
-ds_values "$WORK/min.yaml" - >"$WORK/v-noann.yaml"
+start "appset document server: een Secret met alleen labels (geen annotations-sleutel) geeft [] en rendert de chart niet"
+set +e
+ds_values "$WORK/min.yaml" - >"$WORK/v-noann.yaml" 2>"$WORK/v-noann.err"
+rc=$?
+set -e
+check "het values-blok rendert zonder .metadata.annotations ($(head -c 200 "$WORK/v-noann.err"))" test "$rc" -eq 0
+check "de invoer heeft .metadata zonder annotations-sleutel" test "$(yq '.metadata | (has("labels") | tostring) + " " + (has("annotations") | tostring)' "$WORK/padded.yaml")" = "true false"
 check "cidrs []" test "$(yq -o=json -I=0 '.wopiAllowlist.cidrs' "$WORK/v-noann.yaml")" = "[]"
+ds_values "$WORK/min.yaml" "{}" >"$WORK/v-emptymap.yaml"
+check "lege annotatiemap: cidrs []" test "$(yq -o=json -I=0 '.wopiAllowlist.cidrs' "$WORK/v-emptymap.yaml")" = "[]"
 set +e
 err="$(helm template t "$CHART" -n officeeu-prod -f "$WORK/v-noann.yaml" 2>&1)"
 rc=$?
@@ -379,9 +408,12 @@ finish
 # tweede kind (het tenantbestand), dan die van het eerste (clusters)
 # eroverheen. De cluster wint dus, maar alleen voor sleutels die de Secret
 # heeft: ontbreekt de annotatie, dan vult een top-level `metadata` in het
-# tenantbestand hem aan. Hier nagebootst met yq `*`, dat net zo diep
-# samenvoegt en de rechterkant laat winnen. De echte validate-values.sh moet
-# zo'n tenantbestand weigeren.
+# tenantbestand hem aan. Een lege waarde ("") op de Secret wint ook niet:
+# mergo WithOverride overschrijft niet met een nulwaarde, dus dan blijft de
+# waarde uit het tenantbestand staan. Hier nagebootst met yq `*`, dat net zo
+# diep samenvoegt maar de rechterkant ook met "" laat winnen; dat verschil telt
+# niet zolang `metadata` een gereserveerde sleutel is. De echte
+# validate-values.sh moet zo'n tenantbestand weigeren.
 VV_DIR="$WORK/gereserveerd-vloot"
 mkdir -p "$VV_DIR"
 refuses_tenant() { # <tenantbestand> <deelstring>: precies één fout, met <deelstring>
@@ -443,6 +475,28 @@ check "nextcloudHost = tenant-host" test "$(yq .documentServer.nextcloudHost "$W
 check "wopiHosts = de eigen Nextcloud" test "$(yq -o=json -I=0 '.documentServer.wopiHosts' "$WORK/v-min.yaml")" = '[{"namespace":"officeeu-prod","host":"officeeu.commonground.nu"}]'
 check "geen image-override" test "$(yq '.documentServer.image' "$WORK/v-min.yaml")" = "null"
 check "chart rendert" kubeconform -strict -ignore-missing-schemas "$WORK/m-min.yaml" >/dev/null
+finish
+
+start "appset document server: de WOPI-Ingress zit op dezelfde ingress-klasse als de Nextcloud-Ingress"
+COMMON="$SCRIPT_DIR/../values/common.yaml"
+nc_class="$(yq '.ingress.className' "$COMMON")"
+check "chart-default ($(yq '.documentServer.ingress.className' "$CHART/values.yaml")) = ingress.className in values/common.yaml ($nc_class)" \
+    test "$(yq '.documentServer.ingress.className' "$CHART/values.yaml")" = "$nc_class"
+other=""
+for f in "$SCRIPT_DIR"/../values/env/*.yaml "$SCRIPT_DIR"/../values/db/*.yaml "$SCRIPT_DIR"/../values/canary-overrides*.yaml; do
+    [ -e "$f" ] || continue
+    v="$(yq '.ingress.className // ""' "$f")"
+    [ -z "$v" ] || [ "$v" = "$nc_class" ] || other="$other $(basename "$f")=$v"
+done
+check "geen env-, db- of canary-bestand met een andere klasse:${other:- geen}" test -z "$other"
+check "zonder override geen ingress-blok (de chart-default geldt)" test "$(yq '.documentServer.ingress' "$WORK/v-min.yaml")" = "null"
+{ cat "$WORK/min.yaml"; printf 'ingress:\n  className: traefik\n'; } >"$WORK/class.yaml"
+ds_values "$WORK/class.yaml" >"$WORK/v-class.yaml"
+helm template t "$CHART" -n officeeu-prod -f "$WORK/v-class.yaml" >"$WORK/m-class.yaml" || true # een renderfout telt hieronder als mis
+check "een tenant-override gaat mee naar de WOPI-Ingress" test \
+    "$(sel 'select(.kind == "Ingress" and .metadata.name == "richdocuments-wopi-deny") | .spec.ingressClassName' "$WORK/m-class.yaml")" = "traefik"
+check "cert-manager-issuer blijft de default" test \
+    "$(sel 'select(.kind == "Ingress" and .metadata.name == "collabora") | .metadata.annotations["cert-manager.io/cluster-issuer"]' "$WORK/m-class.yaml")" = "letsencrypt-prod"
 finish
 
 start "appset document server: eigen host, tag en resources"
@@ -560,7 +614,7 @@ done
 check "geen Office-sporen:${leak:- geen}" test -z "$leak"
 finish
 
-if [ -n "${BASE_REF:-}" ]; then
+if [ "${DOCSERVER_PARITY:-0}" = "1" ] && [ -n "${BASE_REF:-}" ]; then
     start "nextcloud-tenants: tenants zonder documentServer byte-gelijk aan $BASE_REF"
     git -C "$REPO_ROOT" show "$BASE_REF:nextcloud-platform/argo/applicationsets/nextcloud-tenants.yaml" >"$WORK/base-appset.yaml"
     diffs=""
@@ -573,7 +627,7 @@ if [ -n "${BASE_REF:-}" ]; then
     check "verschillen:${diffs:- geen}" test -z "$diffs"
     finish
 else
-    printf "SKIP nextcloud-tenants: byte-gelijk aan main (geen BASE_REF; scripts/verify.sh zet BASE_REF=origin/main als die ref er is)\n"
+    printf "SKIP nextcloud-tenants: byte-gelijk aan main (alleen met DOCSERVER_PARITY=1 en BASE_REF, zie scripts/verify.sh)\n"
 fi
 
 echo
