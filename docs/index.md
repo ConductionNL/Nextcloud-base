@@ -96,6 +96,14 @@ generieke pins, checksum, mapnaam, links in de tarball, info.xml-id, falen dat
 de vorige versie laat staan of terugzet, en een afgebroken wissel.
 `scripts/verify.sh` draait ook deze suite mee.
 
+Een case kan een map `tests/cases/<naam>.fleet/` met andere tenantbestanden
+meekrijgen, voor checks over tenants heen (bv. botsende hosts); zonder die map
+is de vloot van de case leeg, zodat geen case van een echte tenant afhangt.
+
+`nextcloud-platform/tests/manual/measure-collabora.sh` herhaalt met Docker de
+metingen aan Collabora uit `docs/DOCUMENT-SERVER.md` ("Gemeten"). Met de hand,
+na een nieuwe image-tag; niet in CI.
+
 ## Conventies (gelden overal)
 
 - **Namespace = kale tenant-naam** (bv. `straatje-accept`). De Argo-*applicatie*

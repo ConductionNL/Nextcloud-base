@@ -286,9 +286,11 @@ With `shared` the tenant uses the one demo server on
 `charts/tenant-document-server/values-demo-office.yaml` in the same PR (the
 test suite checks it), and never use it for a client. That file is outside
 `values/tenants/`, so `classify-change.sh` labels the PR `platform`, with the
-merge window that goes with it. It is read from `release`, like the tenant
-file, so both go live at the same promotion; no manual bootstrap sync is
-needed.
+merge window that goes with it. It is read from `release`, so the tenant
+must be on `release` too (not wave 0, not `environment: accept`; the
+validator refuses `shared` otherwise), and then both go live at the same
+promotion; no manual bootstrap sync is needed. Every change to `wopiHosts`
+restarts the shared server and closes the open documents of every demo.
 
 The install hook sets the richdocuments app config and adds the internal
 trusted domain, also on a tenant that is already installed. The allowlist

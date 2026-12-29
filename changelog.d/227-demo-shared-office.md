@@ -16,11 +16,14 @@ gedeelde Collabora Online-server in plaats van elk een eigen.
 - Een shared tenant krijgt alleen de ConfigMap `richdocuments-wopi` en de
   WOPI-Ingress; `nextcloud-tenants` wijst hem naar de demo-server.
 - Validator: `mode` kent `shared`; `host`, `imageTag` en `resources` worden
-  daarbij geweigerd.
+  daarbij geweigerd, en `shared` alleen voor een tenant op `release` (niet
+  wave 0, niet `environment: accept`), omdat `demo-office` zijn `wopiHosts`
+  van `release` leest.
 - `docs/DOCUMENT-SERVER.md` noemt wat een demo-tenant aan isolatie inlevert.
 
 Platformwijziging (nieuwe Application in `argo/`): mergen ma tot do na 17:00.
 Eerst promoveren naar `release`, dan `nextcloud-platform-bootstrap` handmatig
 syncen. Een volgende demo-tenant is een `platform`-PR (tenantbestand plus een
-regel in `values-demo-office.yaml`) zonder bootstrap-sync. Niet op een cluster
+regel in `values-demo-office.yaml`) zonder bootstrap-sync; elke wijziging van
+`wopiHosts` herstart de gedeelde server. Niet op een cluster
 gedraaid.
