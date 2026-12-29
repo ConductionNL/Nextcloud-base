@@ -13,8 +13,9 @@
 # cluster-Secret voor in-cluster (label nextcloud.platform/document-server:
 # "true"), via de clusters-generator in de matrix hieronder. Er staat dus
 # geen clusteradres in deze repo. Zonder dat label levert de matrix niets op
-# (geen Application); zonder of met een lege annotatie wordt de lijst [] en
-# weigert de chart te renderen. Zie docs/DOCUMENT-SERVER.md, "De allowlist".
+# (geen Application); zonder of met een lege annotatie, ook als de Secret
+# helemaal geen annotaties heeft, wordt de lijst [] en weigert de chart te
+# renderen. Zie docs/DOCUMENT-SERVER.md, "De allowlist".
 # De Nextcloud-kant (app richdocuments, de URL's als env voor de hook, het
 # interne trusted domain) zet `nextcloud-tenants` op basis van dezelfde sleutel
 # in het tenantbestand.
@@ -104,8 +105,12 @@ spec:
             {{- $ns := default .tenant.name .tenant.namespace -}}
             {{- $ds := .tenant.components.documentServer -}}
             {{- $dsHost := default (printf "office.%s" $host) $ds.host -}}
-            {{- /* index en default: een ontbrekende annotatie wordt "", nooit nil, zodat splitList de hele ApplicationSet niet breekt. */ -}}
-            {{- $cidrs := default "" (index .metadata.annotations "nextcloud.platform/pod-cidrs") }}
+            {{- /* Heeft de Secret geen enkele annotatie, dan laat de clusters-generator .metadata.annotations weg (argo-cd v3.4.6, cluster.go); index op nil breekt dan de hele ApplicationSet. Daarom eerst een lege map, dan wordt een ontbrekende annotatie "". */ -}}
+            {{- $ann := default dict (default dict .metadata).annotations }}
+            {{- $cidrs := default "" (index $ann "nextcloud.platform/pod-cidrs") }}
+            {{- /* Dezelfde ingress-klasse als de Nextcloud-Ingress, anders zet de WOPI-Ingress op een andere controller niets dicht. Default uit values/common.yaml (ingress.className), een tenantbestand kan hem overschrijven; run-document-server-tests.sh toetst dat de chart-default gelijk is. */ -}}
+            {{- $ncIngress := default dict .ingress }}
+            {{- $ingressClass := default "" (index $ncIngress "className") }}
             tenant:
               name: {{ $name | toJson }}
             wopiAllowlist:
@@ -113,6 +118,10 @@ spec:
             documentServer:
               enabled: true
               nextcloudHost: {{ $host | toJson }}
+              {{- with $ingressClass }}
+              ingress:
+                className: {{ . | toJson }}
+              {{- end }}
               {{- if eq (toString $ds.mode) "shared" }}
               # Gedeelde demo-server (argo/apps/demo-office.yaml): hier alleen
               # de ConfigMap en de WOPI-Ingress voor Nextcloud.

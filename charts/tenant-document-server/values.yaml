@@ -74,6 +74,10 @@ documentServer:
   terminationGracePeriodSeconds: 60
 
   ingress:
+    # Gelijk aan ingress.className in nextcloud-platform/values/common.yaml
+    # (run-document-server-tests.sh toetst dat): de WOPI-Ingress moet op
+    # dezelfde controller staan als de Nextcloud-Ingress. Een tenant die zijn
+    # eigen ingress.className zet, krijgt die via de ApplicationSet.
     className: nginx
     clusterIssuer: letsencrypt-prod
 
