@@ -111,8 +111,12 @@ Zet daar alleen een publieke demo zonder echte gegevens op, met de reden.
 `validate-values.sh` weigert de lijst als hij geen geldige YAML is, geen lijst
 is (een lege lijst is `[]`), een element geen map is, een `demoTenant`
 ontbreekt, `null` is, geen string is of geen tenantnaam is (kleine letters,
-cijfers, streepjes, dus ook geen glob), een `reason` ontbreekt of leeg is, of
-een tenant er twee keer op staat.
+cijfers, streepjes, dus ook geen glob), een `reason` ontbreekt of leeg is,
+een tenant er twee keer op staat, of een element een andere sleutel heeft dan
+`demoTenant` en `reason` (ook via een merge key, en een merge key zelf). Een
+element is een param-set van het eerste kind van de matrix en wint: een
+`metadata` erin zou de annotatie van de cluster-Secret overschrijven, een
+`tenant` erin de herbouw aanzetten zonder dat het tenantbestand dat doet.
 
 In elk tenantbestand weigert `validate-values.sh` bovendien de top-level
 sleutels `metadata`, `name`, `nameNormalized`, `server`, `project`, `values`,
@@ -371,10 +375,14 @@ De keuzes in deze component, met de reden erbij:
   Besluit van Robert. Deze repo is publiek, en ook een intern adres zegt iets
   over hoe het cluster is opgebouwd. De annotatie staat op het cluster en komt
   via een clusters-generator in de Application. Dat er geen adres uit git
-  komt, hangt ook aan `validate_tenant_reserved_top_level_keys` in
-  `validate-values.sh`: die weigert in elk tenantbestand de top-level sleutels
-  die in de matrix een param van de cluster-Secret of de lijst kunnen
-  overschrijven (zie het punt over top-level sleutels hieronder). Het faalt
+  komt, hangt aan twee checks in `validate-values.sh`, want zowel het
+  tenantbestand als de lijst zit in het eerste kind van de matrix, dat wint.
+  `validate_tenant_reserved_top_level_keys` weigert in elk tenantbestand de
+  top-level sleutels die in de matrix een param van de cluster-Secret of de
+  lijst kunnen overschrijven (zie het punt over top-level sleutels
+  hieronder), en faalt dicht als yq het bestand niet kan lezen.
+  `validate_demo_rebuild_allowlist` weigert in elk element van de lijst elke
+  sleutel behalve `demoTenant` en `reason`. Het faalt
   dicht: zonder Secret geen Application, zonder annotatie geen render.
   Afgevallen: een serviceregel van Calico (de API `projectcalico.org/v3` staat
   niet op het cluster), Helm `lookup` (altijd leeg onder `helm template` van

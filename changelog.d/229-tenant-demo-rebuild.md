@@ -19,7 +19,11 @@ kunnen het aanzetten; een tenantbestand alleen kan het niet. CODEOWNERS vraagt
 de review van `@rjzondervan` en `@rubenvdlinde` voor die lijst aan, maar eist
 hem niet; hoe de poort echt werkt, staat in de docs. De validator weigert een
 lijst die geen geldige YAML of geen lijst is, en een element zonder tenantnaam
-als `demoTenant` (ook `null`, `true` of `false`), zonder `reason`, of dubbel.
+als `demoTenant` (ook `null`, `true` of `false`), zonder `reason`, dubbel, of
+met een andere sleutel dan `demoTenant` en `reason` (ook via een merge key):
+een element wint in de matrix van het tenantbestand en de cluster-Secret, dus
+een `metadata` of `tenant` erin zou een adres uit git halen of de herbouw
+aanzetten zonder het tenantbestand.
 De Job mag alleen schalen en de twee PVC's en de Postgres-pod weghalen, op
 naam, en de PV's lezen: hij weigert als een volume niet op `reclaimPolicy:
 Delete` staat. Egress alleen naar DNS en de API-server (`apiServer.cidrs`,
@@ -35,7 +39,7 @@ kan overschrijven (`metadata`, `name`, `nameNormalized`, `server`, `project`,
 `validate-values.sh` controleert het blok (bevestiging, boolean, een start
 tussen 02:00 en 02:42, alleen eigen Postgres, geen S3, een opstartbudget van
 minstens een uur); `classify-change.sh` maakt aanzetten tot een
-platformwijziging. Nieuwe suite `tests/run-demo-rebuild-tests.sh` (43 cases)
+platformwijziging. Nieuwe suite `tests/run-demo-rebuild-tests.sh` (44 cases)
 en 32 validator-cases. Geen bestaande tenant verandert: geen enkel
 tenantbestand heeft `tenant.components`, en de tenant-ApplicationSet is niet
 aangeraakt. Elke fout van de validator telt één keer: `log_error` telt, er

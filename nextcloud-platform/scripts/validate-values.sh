@@ -668,13 +668,13 @@ DEMO_REBUILD_MAX_START_MINUTE=42
 DEMO_REBUILD_ALLOWLIST="${REPO_ROOT}/values/demo-rebuild-tenants.yaml"
 
 # De lijst van demo-tenants zelf. Hij moet leesbare YAML zijn en een lijst van
-# maps; elke demoTenant is een tenantnaam als string (hij komt letterlijk in het
-# globpad van de git-generator), staat er één keer op en heeft een niet-lege
-# reason. Een fout hier telt als fout van de hele run.
+# maps met alleen demoTenant en reason; elke demoTenant is een tenantnaam als
+# string (hij komt letterlijk in het globpad van de git-generator), staat er één
+# keer op en heeft een niet-lege reason. Een fout hier telt als fout van de hele run.
 validate_demo_rebuild_allowlist() {
     local list="$DEMO_REBUILD_ALLOWLIST"
     [ -f "$list" ] || return 0
-    local kind n i item_type tenant tenant_type reason_type reason_len names="" has_error=0
+    local kind n i item_type item_keys item_key tenant tenant_type reason_type reason_len names="" has_error=0
     if ! kind="$(yq eval 'type' "$list" 2>&1)"; then
         log_error "$list: geen geldige YAML: $kind"
         return 1
@@ -691,6 +691,27 @@ validate_demo_rebuild_allowlist() {
             has_error=1
             continue
         fi
+        # Alleen demoTenant en reason. De binnenste matrix is het eerste kind en
+        # wint; elke andere sleutel van een element (`metadata`, `tenant`)
+        # overschrijft het tenantbestand en de cluster-Secret. De sleutels na
+        # explode(.), zodat een merge key naar een anker niets verbergt, en
+        # zonder, zodat een merge key zelf (`<<`) ook geweigerd is: yq laat
+        # bij explode(.) een merge key met een inline map vallen, terwijl een
+        # YAML-parser als die van Argo hem wel samenvoegt.
+        if ! item_keys="$(yq eval "(.[$i] | keys | .[]), (explode(.) | .[$i] | keys | .[])" "$list" 2>/dev/null | sort -u)"; then
+            log_error "$list: element $((i + 1)): kan de sleutels niet lezen."
+            has_error=1
+            continue
+        fi
+        while IFS= read -r item_key; do
+            case "$item_key" in
+                demoTenant | reason | "") ;;
+                *)
+                    log_error "$list: element $((i + 1)): sleutel \`$item_key\` is niet toegestaan, alleen demoTenant en reason. Een andere sleutel overschrijft in de matrix het tenantbestand en de cluster-Secret."
+                    has_error=1
+                    ;;
+            esac
+        done <<<"$item_keys"
         tenant_type="$(yq eval ".[$i].demoTenant | type" "$list")"
         # De ruwe waarde voor de melding: `//` zou ook `false` vervangen. Een
         # ontbrekende sleutel geeft `null`.

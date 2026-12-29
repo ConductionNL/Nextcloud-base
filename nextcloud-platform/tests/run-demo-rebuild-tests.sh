@@ -426,6 +426,13 @@ printf 'demoTenant: demo-prod\nreason: publieke demo\n' >"$AL/map.yaml"
 printf -- '- demo-prod\n' >"$AL/element-string.yaml"
 printf -- '- demoTenant: [demo-prod\n' >"$AL/ongeldige-yaml.yaml"
 printf -- '- demoTenant: demo-prod\n  reason: a\n- demoTenant: demo-prod\n  reason: b\n' >"$AL/dubbel.yaml"
+# Een element is een param-set van het eerste kind van de matrix en wint van
+# het tenantbestand en de cluster-Secret: elke sleutel naast demoTenant en
+# reason is geweigerd, ook via een merge key.
+printf -- '- demoTenant: demo-prod\n  reason: publieke demo\n  metadata:\n    annotations:\n      nextcloud.platform/apiserver-cidrs: "198.51.100.9/32"\n' >"$AL/extra-metadata.yaml"
+printf -- '- demoTenant: demo-prod\n  reason: publieke demo\n  tenant: {components: {demoRebuild: {enabled: true, confirmWipe: demo-prod}}}\n' >"$AL/extra-tenant.yaml"
+printf -- '- demoTenant: demo-prod\n  reason: publieke demo\n  <<: {metadata: {annotations: {}}}\n' >"$AL/extra-via-merge.yaml"
+printf -- '- &e\n  metadata: {annotations: {}}\n- demoTenant: demo-prod\n  reason: publieke demo\n  <<: *e\n' >"$AL/extra-via-anker.yaml"
 
 start "lijstvalidatie: een geldige lijst en een lege lijst"
 check "geldige lijst" run_allowlist_validator "$AL/goed.yaml"
@@ -458,6 +465,18 @@ finish
 
 start "lijstvalidatie: een tenant staat dubbel"
 check "dubbel" refuses_allowlist "$AL/dubbel.yaml" 'staat dubbel op de lijst: demo-prod'
+finish
+
+start "lijstvalidatie: een element heeft alleen demoTenant en reason"
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "metadata in een element" refuses_allowlist "$AL/extra-metadata.yaml" 'sleutel `metadata` is niet toegestaan, alleen demoTenant en reason'
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "tenant in een element" refuses_allowlist "$AL/extra-tenant.yaml" 'sleutel `tenant` is niet toegestaan, alleen demoTenant en reason'
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "een merge key met een inline map" refuses_allowlist "$AL/extra-via-merge.yaml" 'sleutel `<<` is niet toegestaan, alleen demoTenant en reason'
+allowlist_validator "$AL/extra-via-anker.yaml" || true
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "een merge key naar een anker: ook de sleutel erachter" grep -qF 'element 2: sleutel `metadata` is niet toegestaan' "$WORK/vv.out"
 finish
 
 # Een top-level sleutel in een tenantbestand is een param in de matrix. Argo
