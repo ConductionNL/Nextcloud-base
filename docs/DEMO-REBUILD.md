@@ -121,7 +121,8 @@ element is een param-set van het eerste kind van de matrix en wint: een
 In elk tenantbestand weigert `validate-values.sh` bovendien de top-level
 sleutels `metadata`, `name`, `nameNormalized`, `server`, `project`, `values`,
 `demoTenant`, `reason`, `path` en `allowlist`: in de matrix zouden ze de
-params van de cluster-Secret of de lijst overschrijven (zie
+params van de cluster-Secret of de lijst overschrijven. Een merge key op dat
+niveau, en een bestand dat yq niet kan lezen, weigert hij ook (zie
 [Waarom zo](#waarom-zo)).
 
 `validate-values.sh` weigert het blok als:
@@ -406,11 +407,16 @@ De keuzes in deze component, met de reden erbij:
   het tenantbestand als param. Een tenantbestand met
   `metadata.annotations."nextcloud.platform/apiserver-cidrs"` zou de annotatie
   van de cluster-Secret dus overschrijven, en `classify-change.sh` ziet dat
-  als een gewone tenantwijziging, die automatisch wordt gepromoveerd. De
-  validator weigert daarom `metadata`, `name`, `nameNormalized`, `server`,
+  als een gewone tenantwijziging, die automatisch wordt gepromoveerd. Dat
+  blijft bewust zo: zo'n sleutel staat in een tenantbestand en hoort bij de
+  tenant, en de verplichte check met `validate-values.sh` op de PR is de
+  bewaking. De validator weigert daarom `metadata`, `name`, `nameNormalized`, `server`,
   `project` en `values` (de params van de clusters-generator), `demoTenant` en
   `reason` (de lijst) en `path` en `allowlist` (de padparams), ook via een
-  merge key, een tweede document of een lijst. Afgevallen: de
+  merge key, een tweede document of een lijst. Een merge key op het hoogste
+  niveau weigert hij zelf ook: yq laat bij `explode(.)` een merge key met een
+  inline map vallen, die een YAML-parser als die van Argo wel samenvoegt. Kan
+  yq het bestand niet lezen, dan weigert de validator het. Afgevallen: de
   clusters-generator als eerste kind, zodat de cluster wint. Dan krijgt het
   pad in de binnenste matrix de verkeerde params (vorige punt), en een sleutel
   die op de Secret ontbreekt, vult het tenantbestand bij een diepe merge nog
