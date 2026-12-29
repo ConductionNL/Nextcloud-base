@@ -12,6 +12,6 @@ tenant:
     documentServer:
       enabled: true
       mode: dedicated
-      host: live.commonground.nu
+      host: andere.commonground.nu
 image:
   tag: "35.0.3-fpm"

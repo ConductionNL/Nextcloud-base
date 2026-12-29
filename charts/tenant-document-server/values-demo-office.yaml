@@ -12,8 +12,11 @@ documentServer:
   tenantConfig: false
   host: office.demo.commonground.nu
   # Eén regel per tenant met mode: shared (namespace en de host van het
-  # tenantbestand), in dezelfde PR als het tenantbestand.
-  # run-document-server-tests.sh eist dat deze lijst precies die tenants noemt.
+  # tenantbestand), in dezelfde PR als het tenantbestand, achteraan.
+  # run-document-server-tests.sh eist dat deze lijst precies die tenants noemt;
+  # aliasgroupN volgt de volgorde hier, sorteren hoeft niet. Elke wijziging
+  # van deze lijst verandert de env van de pod: door Recreate herstart de
+  # gedeelde server dan en sluiten de open documenten van alle demo's.
   # Leeg = coolwsd weigert elke WOPISrc (gemeten, docs/DOCUMENT-SERVER.md).
   wopiHosts: []
   # Eén server voor alle demo-tenants: meer ruimte dan een eigen server.

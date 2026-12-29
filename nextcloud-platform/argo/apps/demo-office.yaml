@@ -12,8 +12,11 @@
 # De values staan niet hier maar in
 # charts/tenant-document-server/values-demo-office.yaml, op `release`, net als
 # de chart en de tenantbestanden. Een demo-tenant erbij is dan een regel in
-# wopiHosts in dezelfde PR als het tenantbestand; beide gaan live bij dezelfde
-# promotie, zonder handmatige sync van nextcloud-platform-bootstrap.
+# wopiHosts in dezelfde PR als het tenantbestand, zonder handmatige sync van
+# nextcloud-platform-bootstrap. Beide gaan live bij dezelfde promotie omdat
+# validate-values.sh mode: shared alleen toestaat voor een tenant op
+# `release` (niet wave 0, niet environment: accept); een tenant op HEAD of
+# release-accept zou een promotie eerder of later live gaan dan zijn regel.
 #
 # Deze Application zelf komt met een handmatige sync van
 # nextcloud-platform-bootstrap (die leest argo/ van HEAD). Tot de chart op

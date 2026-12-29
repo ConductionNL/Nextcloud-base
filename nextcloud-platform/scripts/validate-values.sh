@@ -757,6 +757,19 @@ validate_document_server_fields() {
                 has_error=1
             fi
         done
+        # De Application demo-office leest wopiHosts van `release`. Volgt
+        # de tenant een andere revisie (wave 0: HEAD, environment accept:
+        # release-accept), dan wijst zijn Nextcloud een promotie eerder naar
+        # de demo-server dan zijn alias group er staat, en bij verwijderen
+        # vertrouwt de server hem een promotie te lang. Dezelfde regel als
+        # targetRevision in de ApplicationSets.
+        local wave env
+        wave=$(yq eval '.tenant.wave // "" | tostring' "$file" 2>/dev/null)
+        env=$(yq eval '.tenant.environment // ""' "$file" 2>/dev/null)
+        if [ "$wave" = "0" ] || [ "$env" = "accept" ]; then
+            log_error "$file: tenant.components.documentServer.mode: shared kan alleen voor een tenant op \`release\` (niet wave 0, niet environment: accept). De gedeelde demo-server leest wopiHosts van \`release\`, dus deze tenant zou een promotie eerder of later live gaan dan zijn regel daar. Gebruik mode: dedicated."
+            has_error=1
+        fi
     fi
 
     local host
