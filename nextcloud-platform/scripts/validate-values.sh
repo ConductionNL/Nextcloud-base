@@ -146,9 +146,14 @@ TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project valu
 
 # De keys komen na explode(.), zodat een merge key (`<<: *anker`) niets kan
 # verbergen, uit elk document en uit elke map in een lijst: de git-generator
-# leest een lijst als een rij param-sets.
+# leest een lijst als een rij param-sets. Kan yq het bestand niet lezen, dan is
+# niets uitgesloten en weigeren we het.
 validate_tenant_reserved_top_level_keys() {
-    local file="$1" key reserved has_error=0
+    local file="$1" keys key reserved has_error=0
+    if ! keys="$(yq eval 'explode(.) | (select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]' "$file" 2>/dev/null)"; then
+        log_error "$file: kan de sleutels niet lezen (yq faalt op explode(.)), dus is niet uit te sluiten dat er een gereserveerde top-level sleutel in staat."
+        return 1
+    fi
     while IFS= read -r key; do
         for reserved in "${TENANT_RESERVED_TOP_LEVEL_KEYS[@]}"; do
             if [ "$key" = "$reserved" ]; then
@@ -156,7 +161,7 @@ validate_tenant_reserved_top_level_keys() {
                 has_error=1
             fi
         done
-    done < <(yq eval 'explode(.) | (select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]' "$file" 2>/dev/null)
+    done <<<"$keys"
     return $has_error
 }
 
