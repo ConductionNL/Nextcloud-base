@@ -451,10 +451,16 @@ Daarom nooit voor een klant-tenant.
   tenantbestand met `metadata.annotations."nextcloud.platform/pod-cidrs"`
   gewoon aan, en dan komt de allowlist toch uit git (en is het een
   tenantwijziging voor `classify-change.sh`). Daarom weigert
-  `validate_tenant_reserved_top_level_keys` in `validate-values.sh` die
-  sleutels in elk tenantbestand, ook via een merge key, een tweede document of
-  een lijst. #229 (in review) heeft dezelfde functie byte voor byte, voor een
-  matrix waarin het tenantbestand het eerste kind is. Gelezen uit `matrix.go`
+  `nextcloud-platform/scripts/check-tenant-params.sh` die sleutels in elk
+  tenantbestand, ook via een merge key, een eigen tag, een tweede document of
+  een lijst. Die check draait twee keer: op de PR (via `validate-values.sh`,
+  waar `validate_tenant_reserved_top_level_keys` hem aanroept), en vlak voor
+  elke promotie naar `release` en `release-accept` op precies die commit
+  (`--commit`, in `promote-tenant-changes.yaml` en `scheduled-merge.yaml`).
+  De check op de PR is te omzeilen met een merge met bypass, die voor de
+  promotie niet: weigert hij, dan schuift geen ref en opent de workflow een
+  issue. #229 (in review) heeft hetzelfde script, voor een matrix waarin het
+  tenantbestand het eerste kind is. Gelezen uit `matrix.go`
   en mergo, niet op het cluster gezien; welke versie van Argo draait,
   bevestigt het platform.
 - **Env uit een optionele ConfigMap, en een vaste herstart.** Een verplichte
