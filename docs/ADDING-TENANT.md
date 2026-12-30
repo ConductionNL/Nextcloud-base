@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-10-22
+last_reviewed: 2026-12-28
 owner: info@conduction.nl
 ---
 
@@ -256,6 +256,52 @@ Validate before pushing:
   nextcloud-platform/values/tenants/tenant-<name>.yaml
 ```
 
+#### Nextcloud Office (Collabora Online)
+
+A tenant gets browser editing of office documents with
+`tenant.components.documentServer`. It needs the app `richdocuments` (from the
+app store, unpinned) and a Nextcloud image of 31 to 35, the versions
+richdocuments has a release for; the fleet default qualifies:
+
+```yaml
+tenant:
+  apps:
+    enabled:
+      - richdocuments
+  components:
+    documentServer:
+      enabled: true
+      mode: dedicated    # client tenant: own server. Demo tenant: shared
+```
+
+With `dedicated` the server answers on `office.<tenant host>` with its own
+certificate; set `host` to change that. A tenant on its own domain (not
+`*.commonground.nu`) must set `host` explicitly: that host needs a DNS record
+and a CAA record that allows Let's Encrypt at the owner of the domain. The
+validator refuses an office host that is already used by another tenant, by
+any tenant's Nextcloud or by the demo server.
+
+With `shared` the tenant uses the one demo server on
+`office.demo.commonground.nu`: add the tenant to `wopiHosts` in
+`charts/tenant-document-server/values-demo-office.yaml` in the same PR (the
+test suite checks it), and never use it for a client. That file is outside
+`values/tenants/`, so `classify-change.sh` labels the PR `platform`, with the
+merge window that goes with it. It is read from `release`, so the tenant
+must be on `release` too (not wave 0, not `environment: accept`; the
+validator refuses `shared` otherwise), and then both go live at the same
+promotion; no manual bootstrap sync is needed. Every change to `wopiHosts`
+restarts the shared server and closes the open documents of every demo.
+
+The install hook sets the richdocuments app config and adds the internal
+trusted domain, also on a tenant that is already installed. The allowlist
+comes from the annotation `nextcloud.platform/pod-cidrs` on Argo's in-cluster
+cluster Secret, which the platform sets once per cluster; no address goes into
+this repository. After the first sync of `nc-<tenant>-document-server`,
+restart Nextcloud once (`kubectl -n <tenant> rollout restart
+deploy/nextcloud`), because the allowlist reaches the pod as env. Optional
+keys, defaults, what both ApplicationSets do with the key and how to switch it
+off again: `docs/DOCUMENT-SERVER.md`.
+
 ### 2. NetworkPolicies — no action needed
 
 > **Nothing to do here.** This step used to require hand-editing an allowlist.
@@ -448,9 +494,18 @@ at all.
 
 `.github/workflows/promote-tenant-changes.yaml` closes that gap: on every push to
 `main` it re-runs the same classification, and for a `tenant-additive` change it
-fast-forwards both `release` and `release-accept` to that commit — right away,
-outside the evening window. For a tenant addition the merge is therefore the last
-manual step.
+first runs `nextcloud-platform/scripts/check-tenant-params.sh --commit` on that
+commit, then fast-forwards both `release` and `release-accept` to it, right
+away, outside the evening window. For a tenant addition the merge is therefore
+the last manual step, as long as that check passes.
+
+The check refuses a tenant file with top-level keys, merge keys or custom tags
+that could override a param of another generator in an ApplicationSet matrix
+(the same check `validate-values.sh` runs on the PR, which a bypass merge can
+skip). When it refuses, nothing is promoted: `release` and `release-accept`
+stay where they were, the workflow fails and opens an issue with the script's
+output, and the tenant gets no `Application`. Fix the file on `main` with a
+new PR; the next push to `main` promotes again.
 
 Platform and mixed changes are deliberately **not** promoted by that workflow.
 Those go through the canary gate in `scheduled-merge.yaml`.

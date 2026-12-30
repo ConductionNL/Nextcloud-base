@@ -76,6 +76,23 @@ mkdir -p "$STUBS"
 #                De hook hoort hem nooit aan te roepen.
 #   status       needsDbUpgrade: true zolang een ingeschakelde app nieuwere code
 #                heeft dan de opgeslagen versie; maintenance: true|false.
+#   config:app:set <app> <key> --value=<v>  bewaart de waarde in
+#                $STUB_DIR/appconfig/<app>.<key>; STUB_APPCONFIG_FAIL=<key> laat
+#                het zetten van die sleutel falen.
+#   config:app:delete <app> <key>  haalt die waarde weg;
+#                STUB_APPCONFIG_DELETE_FAIL=<key> laat dat falen.
+#   config:system:get trusted_domains --output=json  zoals Nextcloud: een
+#                JSON-array als de indexen 0..n-1 zijn, anders een object;
+#                exit 1 als er geen trusted_domains zijn (zoals Nextcloud; op
+#                een geinstalleerde instantie staat er altijd minstens één, dus
+#                de hook behandelt dat als fout, en setup_office zet index 0).
+#                Opslag: een bestand per index in $STUB_DIR/trusted/.
+#                STUB_TRUSTED_GET=fail laat de get falen, =noise zet een
+#                PHP-melding voor de JSON op stdout, =garbled geeft geen JSON,
+#                =empty geeft [].
+#   config:system:set trusted_domains <i> --value=<v>  zet index i.
+#   config:system:delete trusted_domains <i>  haalt index i weg (de andere
+#                indexen schuiven niet op).
 # Faalinjectie: STUB_ENABLE_FAIL=<id> laat app:enable van die app falen (bv.
 # max-version); STUB_ENABLE_FAIL_VERSIONS="<v> ..." doet dat voor code met een
 # van die versies; STUB_DISABLE_FAIL=<id> laat app:disable falen. Elke aanroep komt in $STUB_DIR/calls.
@@ -122,6 +139,49 @@ case "${1:-}" in
       if [ "${3:-}" = installed_version ] && [ -e "$f" ]; then cat "$f"; exit 0; fi
     done
     exit 1
+    ;;
+  config:app:set)
+    # config:app:set <app> <key> --value=<v>: bewaard in $STUB_DIR/appconfig/<app>.<key>
+    if [ "${STUB_APPCONFIG_FAIL:-}" = "$3" ]; then echo "Could not set $2 $3" >&2; exit 1; fi
+    mkdir -p "$STUB_DIR/appconfig"
+    printf '%s' "${4#--value=}" > "$STUB_DIR/appconfig/$2.$3"
+    echo "$2 config value $3 set"
+    ;;
+  config:app:delete)
+    if [ "${STUB_APPCONFIG_DELETE_FAIL:-}" = "$3" ]; then echo "Could not delete $2 $3" >&2; exit 1; fi
+    rm -f "$STUB_DIR/appconfig/$2.$3"
+    echo "Config value $3 of app $2 deleted"
+    ;;
+  config:system:get)
+    [ "${2:-}" = trusted_domains ] || exit 1
+    case "${STUB_TRUSTED_GET:-}" in
+      fail) echo "An unhandled exception has been thrown" >&2; exit 1 ;;
+      garbled) echo "Nextcloud is in maintenance mode"; exit 0 ;;
+      empty) echo "[]"; exit 0 ;;
+      noise) echo "PHP Deprecated:  Creation of dynamic property in /var/www/html/lib/base.php on line 1" ;;
+    esac
+    ls "$STUB_DIR/trusted" 2>/dev/null | grep -q . || exit 1
+    idx="$(ls "$STUB_DIR/trusted" | sort -n)"
+    n=0 list=1
+    for i in $idx; do [ "$i" = "$n" ] || list=0; n=$((n + 1)); done
+    out=""
+    for i in $idx; do
+      v="$(cat "$STUB_DIR/trusted/$i")"
+      if [ "$list" = 1 ]; then out="${out:+$out,}\"$v\""; else out="${out:+$out,}\"$i\":\"$v\""; fi
+    done
+    if [ "$list" = 1 ]; then echo "[$out]"; else echo "{$out}"; fi
+    ;;
+  config:system:set)
+    [ "${2:-}" = trusted_domains ] || exit 0
+    if [ -n "${STUB_TRUSTED_SET_FAIL:-}" ]; then echo "Could not set trusted_domains" >&2; exit 1; fi
+    mkdir -p "$STUB_DIR/trusted"
+    printf '%s' "${4#--value=}" > "$STUB_DIR/trusted/$3"
+    echo "System config value trusted_domains => $3 set to string ${4#--value=}"
+    ;;
+  config:system:delete)
+    [ "${2:-}" = trusted_domains ] || exit 0
+    rm -f "$STUB_DIR/trusted/$3"
+    echo "System config value trusted_domains => $3 deleted"
     ;;
   app:disable)
     if [ "${STUB_DISABLE_FAIL:-}" = "$2" ]; then echo "Error disabling $2" >&2; exit 1; fi
@@ -802,6 +862,305 @@ run_hook "$t" "$NEW_HOOK" "CONDUCTION_APPS=openregister" "OPENREGISTER_VERSION=1
     "CONDUCTION_APP_VERSIONS=openregister=$OR1"
 expect_app "$t" custom_apps openregister 1.1.5
 expect_file_has "$t/root/data/conduction-apps.log" "openregister pinned twice"
+end "$t"
+
+# ---------------------------------------------------------------------------
+# Nextcloud Office: richdocuments-app-config uit de env van nextcloud-tenants
+# ---------------------------------------------------------------------------
+# Adressen uit RFC 5737 (documentatie), geen echt cluster.
+RD_APPS="CONDUCTION_APPS=richdocuments thematiq"
+RD_URLS=("RICHDOCUMENTS_WOPI_URL=http://collabora.platform-demo.svc.cluster.local:9980"
+    "RICHDOCUMENTS_PUBLIC_WOPI_URL=https://office.demo.commonground.nu"
+    "RICHDOCUMENTS_WOPI_CALLBACK_URL=http://nextcloud.officeeu-prod.svc.cluster.local:8080")
+RD_ALLOW="RICHDOCUMENTS_WOPI_ALLOWLIST=192.0.2.0/24"
+RD_ENV=("$RD_APPS" "${RD_URLS[@]}" "$RD_ALLOW")
+RD_BASE_STATE="APPS=richdocuments thematiq;OPENCATALOGI_VERSION=;OPENCONNECTOR_VERSION=;OPENREGISTER_VERSION="
+RD_STATE_OK="${RD_BASE_STATE};RICHDOCUMENTS=wopi_allowlist=192.0.2.0/24|wopi_url=http://collabora.platform-demo.svc.cluster.local:9980|public_wopi_url=https://office.demo.commonground.nu|wopi_callback_url=http://nextcloud.officeeu-prod.svc.cluster.local:8080"
+RD_INTERNAL="nextcloud.officeeu-prod.svc.cluster.local"
+setup_office() {
+    echo "12.0.4" > "$1/stub/appstore/richdocuments"
+    echo "1.3.0" > "$1/stub/appstore/thematiq"
+    # Zoals na een installatie: de publieke host staat op index 0.
+    mkdir -p "$1/stub/trusted"
+    printf '%s' "officeeu.commonground.nu" > "$1/stub/trusted/0"
+}
+rd_value() { cat "$1/stub/appconfig/richdocuments.$2" 2>/dev/null || echo "(niet gezet)"; }
+rd_sets() { grep -c '^occ config:app:set richdocuments' "$1/stub/calls" || true; }
+trusted() { # <tenant>: "index=waarde" per trusted domain, gesorteerd op index
+    local i out=""
+    for i in $(ls "$1/stub/trusted" 2>/dev/null | sort -n); do out="${out:+$out }$i=$(cat "$1/stub/trusted/$i")"; done
+    echo "${out:-(geen)}"
+}
+
+begin "office: zet de vier waarden, disable_certificate_verification en het interne trusted domain, allowlist eerst"
+t="$(new_tenant office)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(cat "$t/rc")" "0" "exitcode"
+expect_eq "$(wc -c < "$t/stderr" | tr -d ' ')" "0" "stderr"
+expect_eq "$(rd_value "$t" wopi_url)" "http://collabora.platform-demo.svc.cluster.local:9980" "wopi_url"
+expect_eq "$(rd_value "$t" public_wopi_url)" "https://office.demo.commonground.nu" "public_wopi_url"
+expect_eq "$(rd_value "$t" wopi_callback_url)" "http://nextcloud.officeeu-prod.svc.cluster.local:8080" "wopi_callback_url"
+expect_eq "$(rd_value "$t" wopi_allowlist)" "192.0.2.0/24" "wopi_allowlist"
+expect_eq "$(rd_value "$t" disable_certificate_verification)" "no" "disable_certificate_verification"
+expect_eq "$(grep '^occ config:app:set richdocuments' "$t/stub/calls" | head -1 | awk '{print $4}')" "wopi_allowlist" "eerste sleutel"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 1=$RD_INTERNAL" "trusted_domains"
+[ "$(grep -n '^occ config:app:set' "$t/stub/calls" | head -1 | cut -d: -f1)" -gt \
+    "$(grep -n '^occ app:enable' "$t/stub/calls" | tail -1 | cut -d: -f1)" ] || nok "config:app:set voor de installatie van de apps"
+expect_file_has "$t/root/data/conduction-apps.log" "richdocuments: wopi_url set to http://collabora.platform-demo.svc.cluster.local:9980"
+expect_state "$t" "$RD_STATE_OK"
+expect_no_leftovers "$t"
+end "$t"
+
+begin "office: tweede start met dezelfde waarden doet niets"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(wc -l < "$t/stub/calls" | tr -d ' ')" "0" "occ-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "already in desired state (skip)"
+end "$t"
+
+begin "office: een andere allowlist draait de hook opnieuw, het trusted domain komt er niet dubbel in"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS" "${RD_URLS[@]}" "RICHDOCUMENTS_WOPI_ALLOWLIST=192.0.2.0/24,198.51.100.0/24"
+expect_eq "$(rd_value "$t" wopi_allowlist)" "192.0.2.0/24,198.51.100.0/24" "wopi_allowlist"
+expect_eq "$(rd_sets "$t")" "5" "config:app:set-aanroepen"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 1=$RD_INTERNAL" "trusted_domains"
+expect_state "$t" "${RD_STATE_OK/wopi_allowlist=192.0.2.0\/24/wopi_allowlist=192.0.2.0/24,198.51.100.0/24}"
+end "$t"
+
+begin "office: trusted_domains met een gat, het interne domein komt op de eerste vrije index erna"
+t="$(new_tenant office-gap)"
+setup_office "$t"
+printf '%s' "extra.example.org" > "$t/stub/trusted/2"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 2=extra.example.org 3=$RD_INTERNAL" "trusted_domains"
+expect_state "$t" "$RD_STATE_OK"
+end "$t"
+
+begin "office: het interne domein staat er al (eerste installatie met de component), niet nog eens"
+t="$(new_tenant office-fresh)"
+setup_office "$t"
+printf '%s' "$RD_INTERNAL" > "$t/stub/trusted/1"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 1=$RD_INTERNAL" "trusted_domains"
+expect_eq "$(grep -c '^occ config:system:set' "$t/stub/calls" || true)" "0" "config:system:set-aanroepen"
+expect_state "$t" "$RD_STATE_OK"
+end "$t"
+
+begin "office: trusted domain zetten faalt, dan geen app-config en geen state"
+t="$(new_tenant office-trustfail)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "STUB_TRUSTED_SET_FAIL=1"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "could not add trusted domain $RD_INTERNAL"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: zonder allowlist (ConfigMap ontbreekt) zet de hook niets en faalt luid"
+t="$(new_tenant office-noallow)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS" "${RD_URLS[@]}"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "RICHDOCUMENTS_WOPI_ALLOWLIST not set"
+expect_file_has "$t/stderr" "conduction-apps ERROR"
+expect_eq "$(cat "$t/stub/enabled/richdocuments" 2>/dev/null || echo uit)" "12.0.4" "richdocuments wel geïnstalleerd"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+expect_state "$t" "(geen)"
+end "$t"
+
+# Elke waarde hieronder moet geweigerd worden, met de melding erachter.
+RD_BAD_ALLOW=(
+    ",|has an empty entry"
+    " |contains whitespace"
+    "192.0.2.0/24,|has an empty entry"
+    "192.0.2.0/24,,198.51.100.0/24|has an empty entry"
+    "192.0.2.0/24, 198.51.100.0/24|contains whitespace"
+    "192.0.2.0/24"$'\n'"0.0.0.0/0|contains whitespace"
+    "192.0.2.0/24"$'\t'"198.51.100.0/24|contains whitespace"
+    "192.0.2.0/24,198.51.100.0/24"$'\n'"|contains whitespace"
+    "0.0.0.0/0|entry '0.0.0.0/0'"
+    "0.0.0.0/1,128.0.0.0/1|entry '0.0.0.0/1'"
+    "203.0.113.0/7|entry '203.0.113.0/7'"
+    "999.999.999.999/8|entry '999.999.999.999/8'"
+    "192.0.2.256/24|entry '192.0.2.256/24'"
+    "0192.0.2.0/24|entry '0192.0.2.0/24'"
+    "00.0.0.0/8|entry '00.0.0.0/8'"
+    "192.0.2.01/32|entry '192.0.2.01/32'"
+    "192.0.2.0/024|entry '192.0.2.0/024'"
+    "192.0.2.0/08|entry '192.0.2.0/08'"
+    "0.1.2.0/24|entry '0.1.2.0/24'"
+    "192.0.2.0/33|entry '192.0.2.0/33'"
+    "192.0.2.0|entry '192.0.2.0'"
+)
+begin "office: een ongeldige allowlist wordt geweigerd (leeg item, witruimte ook een newline, octet > 255, voorloopnul, prefix < /8, geen CIDR)"
+n=0
+for rd_case in "${RD_BAD_ALLOW[@]}"; do
+    n=$((n + 1))
+    t="$(new_tenant "office-badallow-$n")"
+    setup_office "$t"
+    run_hook "$t" "$NEW_HOOK" "$RD_APPS" "${RD_URLS[@]}" "RICHDOCUMENTS_WOPI_ALLOWLIST=${rd_case%%|*}"
+    expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen bij '${rd_case%%|*}'"
+    expect_eq "$(grep -c '^occ config:system:set' "$t/stub/calls" || true)" "0" "config:system:set-aanroepen bij '${rd_case%%|*}'"
+    expect_file_has "$t/root/data/conduction-apps.log" "${rd_case#*|}"
+    expect_state "$t" "(geen)"
+done
+end "$t"
+
+begin "office: een URL met een pad of aanhalingsteken wordt geweigerd"
+t="$(new_tenant office-badurl)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "RICHDOCUMENTS_WOPI_URL=http://collabora/'x"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "RICHDOCUMENTS_WOPI_URL"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: public_wopi_url over http wordt geweigerd"
+t="$(new_tenant office-httppublic)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "RICHDOCUMENTS_PUBLIC_WOPI_URL=http://office.demo.commonground.nu"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "RICHDOCUMENTS_PUBLIC_WOPI_URL 'http://office.demo.commonground.nu' is not a URL like https://"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: richdocuments niet in CONDUCTION_APPS"
+t="$(new_tenant office-noapp)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_URLS[@]}" "$RD_ALLOW" "CONDUCTION_APPS=thematiq"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "richdocuments is not in CONDUCTION_APPS"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: richdocuments niet te installeren (app store weg)"
+t="$(new_tenant office-nostore)"
+echo "1.3.0" > "$t/stub/appstore/thematiq"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_file_has "$t/root/data/conduction-apps.log" "richdocuments: the app is not enabled"
+expect_state "$t" "(geen)"
+end "$t"
+
+begin "office: config:app:set faalt halverwege, de sleutels ervoor blijven staan en de state blijft ongeschreven"
+t="$(new_tenant office-setfail)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "STUB_APPCONFIG_FAIL=wopi_url"
+expect_file_has "$t/root/data/conduction-apps.log" "occ config:app:set richdocuments wopi_url failed"
+expect_eq "$(rd_value "$t" wopi_allowlist)" "192.0.2.0/24" "wopi_allowlist voor de fout"
+expect_eq "$(rd_value "$t" public_wopi_url)" "(niet gezet)" "public_wopi_url na de fout"
+expect_file_has "$t/stderr" "conduction-apps ERROR"
+expect_state "$t" "(geen)"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_eq "$(rd_value "$t" public_wopi_url)" "https://office.demo.commonground.nu" "public_wopi_url bij de volgende start"
+expect_state "$t" "$RD_STATE_OK"
+end "$t"
+
+begin "office: zonder Office-env geen config:app:set en geen RICHDOCUMENTS in de state"
+t="$(new_tenant office-none)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+expect_eq "$(grep -c '^occ config:\(app:delete\|system\)' "$t/stub/calls" || true)" "0" "opruim-aanroepen"
+expect_state "$t" "$RD_BASE_STATE"
+end "$t"
+
+begin "office uit: sleutels en trusted domain weg, richdocuments uit als het ook uit de applijst ging"
+t="$(new_tenant office-off)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+expect_state "$t" "$RD_STATE_OK"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "CONDUCTION_APPS=thematiq"
+expect_eq "$(cat "$t/rc")" "0" "exitcode"
+for k in wopi_allowlist wopi_url public_wopi_url wopi_callback_url disable_certificate_verification; do
+    expect_eq "$(rd_value "$t" "$k")" "(niet gezet)" "$k na uitzetten"
+done
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+expect_eq "$(cat "$t/stub/disabled/richdocuments" 2>/dev/null || echo aan)" "12.0.4" "richdocuments uitgeschakeld"
+expect_file_has "$t/root/data/conduction-apps.log" "richdocuments: disabled (Office switched off)"
+expect_state "$t" "APPS=thematiq;OPENCATALOGI_VERSION=;OPENCONNECTOR_VERSION=;OPENREGISTER_VERSION="
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "CONDUCTION_APPS=thematiq"
+expect_eq "$(wc -l < "$t/stub/calls" | tr -d ' ')" "0" "occ-aanroepen bij de start daarna"
+end "$t"
+
+begin "office uit, richdocuments blijft in de applijst: sleutels weg, app blijft aan met een WARNING"
+t="$(new_tenant office-off-keepapp)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(rd_value "$t" wopi_url)" "(niet gezet)" "wopi_url na uitzetten"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+expect_eq "$(cat "$t/stub/enabled/richdocuments" 2>/dev/null || echo uit)" "12.0.4" "richdocuments blijft aan"
+expect_file_has "$t/root/data/conduction-apps.log" "WARNING: richdocuments stays enabled without a document server"
+expect_state "$t" "$RD_BASE_STATE"
+end "$t"
+
+begin "office uit, config:app:delete faalt: state blijft staan, de volgende start ruimt op"
+t="$(new_tenant office-off-fail)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS" "STUB_APPCONFIG_DELETE_FAIL=wopi_url"
+expect_file_has "$t/root/data/conduction-apps.log" "occ config:app:delete richdocuments wopi_url failed"
+expect_state "$t" "$RD_STATE_OK"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(rd_value "$t" wopi_url)" "(niet gezet)" "wopi_url bij de volgende start"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+expect_state "$t" "$RD_BASE_STATE"
+end "$t"
+
+# trusted_domains niet te lezen: nooit schrijven, want next=0 zou de publieke
+# host op index 0 overschrijven.
+for rd_get in fail noise garbled empty; do
+    begin "office: config:system:get trusted_domains geeft '$rd_get', dan ERROR en geen config:system:set of app-config"
+    t="$(new_tenant "office-get-$rd_get")"
+    setup_office "$t"
+    run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "STUB_TRUSTED_GET=$rd_get"
+    expect_eq "$(grep -c '^occ config:system:set' "$t/stub/calls" || true)" "0" "config:system:set-aanroepen"
+    expect_eq "$(rd_sets "$t")" "0" "config:app:set-aanroepen"
+    expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+    expect_file_has "$t/stderr" "conduction-apps ERROR: richdocuments: could not add trusted domain $RD_INTERNAL"
+    expect_state "$t" "(geen)"
+    end "$t"
+done
+
+begin "office uit, trusted_domains niet te lezen: ERROR, niets verwijderd, state blijft, de volgende start ruimt op"
+t="$(new_tenant office-off-get)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS" "STUB_TRUSTED_GET=noise"
+expect_eq "$(grep -c '^occ config:system:delete' "$t/stub/calls" || true)" "0" "config:system:delete-aanroepen"
+expect_file_has "$t/stderr" "could not remove trusted domain $RD_INTERNAL"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 1=$RD_INTERNAL" "trusted_domains"
+expect_state "$t" "$RD_STATE_OK"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains bij de volgende start"
+expect_state "$t" "$RD_BASE_STATE"
+end "$t"
+
+begin "office uit na een run die nooit slaagde: de hook ruimt toch op (marker), ook als de state gelijk is"
+t="$(new_tenant office-off-neverok)"
+setup_office "$t"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_state "$t" "$RD_BASE_STATE"
+run_hook "$t" "$NEW_HOOK" "${RD_ENV[@]}" "STUB_APPCONFIG_FAIL=wopi_url"
+expect_eq "$(rd_value "$t" wopi_allowlist)" "192.0.2.0/24" "wopi_allowlist na de mislukte run"
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu 1=$RD_INTERNAL" "trusted_domains na de mislukte run"
+expect_state "$t" "$RD_BASE_STATE"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(cat "$t/rc")" "0" "exitcode"
+for k in wopi_allowlist wopi_url public_wopi_url wopi_callback_url disable_certificate_verification; do
+    expect_eq "$(rd_value "$t" "$k")" "(niet gezet)" "$k na uitzetten"
+done
+expect_eq "$(trusted "$t")" "0=officeeu.commonground.nu" "trusted_domains"
+expect_file_has "$t/root/data/conduction-apps.log" "an earlier run did not finish"
+[ ! -e "$t/root/data/.conduction-apps-richdocuments" ] || nok "marker staat er nog"
+expect_state "$t" "$RD_BASE_STATE"
+: > "$t/stub/calls"
+run_hook "$t" "$NEW_HOOK" "$RD_APPS"
+expect_eq "$(wc -l < "$t/stub/calls" | tr -d ' ')" "0" "occ-aanroepen bij de start daarna"
 end "$t"
 
 begin "nieuw: before-starting en post-installation zijn dezelfde tekst"

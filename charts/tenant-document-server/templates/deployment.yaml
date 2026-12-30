@@ -1,0 +1,121 @@
+{{- if and .Values.documentServer.enabled .Values.documentServer.server }}
+{{- include "document-server.guard" . }}
+{{- $ds := .Values.documentServer }}
+# Collabora Online (CODE), één replica. coolwsd bewaart geen documenten
+# blijvend: alles staat in Nextcloud, dus geen PVC en geen database.
+#
+# Recreate: bij een update stopt de oude pod eerst (bij SIGTERM schrijft
+# coolwsd open documenten terug naar Nextcloud), daarna start de nieuwe. Er
+# draaien dus nooit twee pods die hetzelfde document open hebben; de prijs is
+# een korte pauze zonder editor.
+#
+# Draait als de gebruiker van het image (1001), zonder capabilities en zonder
+# privilege escalation. Gemeten op 26.04.7.1.1: zonder CAP_SYS_CHROOT en
+# zonder user namespaces bouwt coolwsd geen chroot-jail en valt hij terug op
+# een Landlock-jail per document ("Landlock jail successfully created").
+# Zonder Landlock in de node-kernel stopt hij met exit code 70 en herstart de
+# pod; zie docs/DOCUMENT-SERVER.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: collabora
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "document-server.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "document-server.labels" . | nindent 8 }}
+        app.kubernetes.io/instance: collabora
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ $ds.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collabora
+          image: "{{ $ds.image.repository }}:{{ $ds.image.tag }}"
+          imagePullPolicy: {{ $ds.image.pullPolicy }}
+          # Het entrypoint is coolwsd zelf (distroless image, geen shell). Wat
+          # hier staat komt achter het entrypoint als --o:-opties. extra_params
+          # leest coolwsd niet uit de omgeving.
+          #   ssl: TLS eindigt op de Ingress, coolwsd praat http en noemt in de
+          #        discovery toch https-URL's.
+          #   admin_console: uit. Er staan ook geen username en password.
+          #   alias_groups mode groups: alleen de Nextclouds in aliasgroupN; met
+          #        mode first vertrouwt coolwsd de eerste die zich meldt.
+          # net.lok_allow staat hier niet: in coolwsd.xml van dit image is die
+          # sectie leeg, en dan mag een document alleen data halen bij de hosts
+          # en aliassen van de alias groups en bij de host waar het vandaan
+          # komt (gemeten, docs/DOCUMENT-SERVER.md). Geen privé-ranges.
+          args:
+            - --o:ssl.enable=false
+            - --o:ssl.termination=true
+            - --o:admin_console.enable=false
+            - --o:storage.wopi.alias_groups[@mode]=groups
+          ports:
+            - name: http
+              containerPort: 9980
+              protocol: TCP
+          # Gelezen door coolwsd --use-env-vars (in het entrypoint).
+          env:
+            - name: server_name
+              value: {{ $ds.host | toJson }}
+            {{- range $i, $h := $ds.wopiHosts }}
+            - name: {{ printf "aliasgroup%d" (add1 $i) }}
+              value: {{ include "document-server.aliasGroup" $h | toJson }}
+            {{- end }}
+            {{- if $ds.wopiHosts }}
+            # coolwsd laat zichzelf en de WOPI-host (hier het interne adres) de
+            # editor insluiten; de pagina in de browser staat op de publieke
+            # host, dus die staat hier.
+            - name: content_security_policy
+              value: {{ printf "frame-ancestors %s" (include "document-server.frameAncestors" $ds) | toJson }}
+            {{- end }}
+          # Op / zoals de Helm-chart van Collabora zelf (CollaboraOnline/online,
+          # kubernetes/helm/collabora-online). coolwsd antwoordt daar 200 "OK".
+          startupProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $ds.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ $ds.tmpSizeLimit }}
+{{- end }}

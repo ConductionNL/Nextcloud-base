@@ -157,4 +157,24 @@ echo "hook-tests OK"
 nextcloud-platform/tests/run-demo-rebuild-tests.sh >/dev/null
 echo "demo-rebuild-tests OK"
 
+# Tests voor Nextcloud Office (tenant.components.documentServer): de chart
+# charts/tenant-document-server en de twee values-blokken die de sleutel lezen,
+# gerenderd met Helm. Draait niets tegen een cluster.
+#
+# De vergelijking "tenants zonder de sleutel renderen byte-gelijk aan main"
+# (DOCSERVER_PARITY=1) is een eenmalige meting voor de PR die documentServer
+# invoert. Daarom draait hij alleen vanzelf zolang origin/main de chart nog
+# niet heeft (in CI is origin/main er door fetch-depth 0). Na die merge slaat
+# verify.sh hem over, zodat een latere PR die het values-blok van
+# nextcloud-tenants voor alle tenants verandert er niet op faalt. Met de hand:
+#   DOCSERVER_PARITY=1 BASE_REF=origin/main nextcloud-platform/tests/run-document-server-tests.sh
+if git rev-parse --verify -q origin/main >/dev/null \
+    && ! git cat-file -e origin/main:charts/tenant-document-server/Chart.yaml 2>/dev/null; then
+    DOCSERVER_PARITY=1 BASE_REF=origin/main nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
+    echo "document-server-tests OK (met byte-gelijk aan origin/main: de chart staat nog niet op main)"
+else
+    DOCSERVER_PARITY=0 nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
+    echo "document-server-tests OK"
+fi
+
 echo "verify: OK"

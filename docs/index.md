@@ -37,6 +37,8 @@ hoofdstuk dat je nodig hebt.
   **niet** automatisch opgeruimd — `preserveResourcesOnDeletion: true`)
 - `CONFIG-CHANGES.md` - Nextcloud-config wijzigen via GitOps (env-var vs config.php)
 - `CHECKS-AND-BALANCES.md` - PR-classificatie, labels, checks en gates
+- `DOCUMENT-SERVER.md` - Nextcloud Office (Collabora Online) per tenant:
+  `tenant.components.documentServer`
 
 ## Hoofdstuk 3 - Canary ring en rollouts
 
@@ -106,6 +108,14 @@ als hun pod weg is. De cases dekken een normale run, Argo dat replica's direct
 terugzet, een Postgres-pod zonder PVC, elke controle die stopt voor het wissen,
 SIGTERM voor en na het wissen, en de wachttijden. `scripts/verify.sh` draait
 ook deze suite mee.
+
+Een case kan een map `tests/cases/<naam>.fleet/` met andere tenantbestanden
+meekrijgen, voor checks over tenants heen (bv. botsende hosts); zonder die map
+is de vloot van de case leeg, zodat geen case van een echte tenant afhangt.
+
+`nextcloud-platform/tests/manual/measure-collabora.sh` herhaalt met Docker de
+metingen aan Collabora uit `docs/DOCUMENT-SERVER.md` ("Gemeten"). Met de hand,
+na een nieuwe image-tag; niet in CI.
 
 ## Conventies (gelden overal)
 
