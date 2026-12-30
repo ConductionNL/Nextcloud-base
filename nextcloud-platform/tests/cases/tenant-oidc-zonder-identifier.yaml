@@ -1,0 +1,18 @@
+tenant:
+  name: canary-accept
+  environment: accept
+  wave: "0"
+  dbType: postgres
+  apps:
+    enabled:
+      - opencatalogi
+      - openconnector
+      - openregister
+  oidc:
+    discoveryUrl: https://iam.example.org/realms/canary/.well-known/openid-configuration
+    clientId: nextcloud
+    clientSecretRef:
+      name: nextcloud-oidc
+      key: client-secret
+    buttonLabel: Inloggen met uw gemeenteaccount
+    uidClaim: preferred_username

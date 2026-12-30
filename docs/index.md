@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-10-13
+last_reviewed: 2026-12-30
 owner: info@conduction.nl
 ---
 
@@ -37,6 +37,8 @@ hoofdstuk dat je nodig hebt.
   **niet** automatisch opgeruimd — `preserveResourcesOnDeletion: true`)
 - `CONFIG-CHANGES.md` - Nextcloud-config wijzigen via GitOps (env-var vs config.php)
 - `CHECKS-AND-BALANCES.md` - PR-classificatie, labels, checks en gates
+- `TENANT-OIDC.md` - één OIDC-loginprovider per tenant (`tenant.oidc`): het blok,
+  de validatie en hoe de install-hook het gaat gebruiken
 
 ## Hoofdstuk 3 - Canary ring en rollouts
 
