@@ -494,9 +494,18 @@ at all.
 
 `.github/workflows/promote-tenant-changes.yaml` closes that gap: on every push to
 `main` it re-runs the same classification, and for a `tenant-additive` change it
-fast-forwards both `release` and `release-accept` to that commit — right away,
-outside the evening window. For a tenant addition the merge is therefore the last
-manual step.
+first runs `nextcloud-platform/scripts/check-tenant-params.sh --commit` on that
+commit, then fast-forwards both `release` and `release-accept` to it, right
+away, outside the evening window. For a tenant addition the merge is therefore
+the last manual step, as long as that check passes.
+
+The check refuses a tenant file with top-level keys, merge keys or custom tags
+that could override a param of another generator in an ApplicationSet matrix
+(the same check `validate-values.sh` runs on the PR, which a bypass merge can
+skip). When it refuses, nothing is promoted: `release` and `release-accept`
+stay where they were, the workflow fails and opens an issue with the script's
+output, and the tenant gets no `Application`. Fix the file on `main` with a
+new PR; the next push to `main` promotes again.
 
 Platform and mixed changes are deliberately **not** promoted by that workflow.
 Those go through the canary gate in `scheduled-merge.yaml`.
