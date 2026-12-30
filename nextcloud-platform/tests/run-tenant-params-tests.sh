@@ -318,7 +318,17 @@ check "element met tenant: exit 1" rc_is 1
 check "melding noemt commit, lijst en sleutel" says "$c_lijst_fout:nextcloud-platform/values/demo-rebuild-tenants.yaml: element 1: sleutel \`tenant\` is niet toegestaan"
 run_check --allowlist "$G/nextcloud-platform/values/demo-rebuild-tenants.yaml"
 check "--allowlist op het bestand: exit 1" rc_is 1
-git -C "$G" rm -q nextcloud-platform/values/demo-rebuild-tenants.yaml
+printf -- '- demoTenant: a-accept\n  reason: publieke demo\n  metadata: {}\n' >"$G/doel-lijst.yaml"
+rm "$G/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+ln -s ../../doel-lijst.yaml "$G/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+c_lijst_link="$(gcommit lijst-symlink)"
+commit_check "$c_lijst_link"
+check "lijst als symlink: exit 1" rc_is 1
+check "lijst als symlink: melding" says "$c_lijst_link:nextcloud-platform/values/demo-rebuild-tenants.yaml: geen gewoon bestand (mode 120000"
+run_check --allowlist "$G/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+check "--allowlist op een symlink: exit 1" rc_is 1
+check "--allowlist op een symlink: melding" says 'een symlink als lijst van demo-tenants is niet toegestaan'
+git -C "$G" rm -q nextcloud-platform/values/demo-rebuild-tenants.yaml doel-lijst.yaml
 c_lijst_weg="$(gcommit lijst-weg)"
 commit_check "$c_lijst_weg"
 check "zonder lijst: exit 0" rc_is 0

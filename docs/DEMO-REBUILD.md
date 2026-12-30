@@ -409,17 +409,26 @@ De keuzes in deze component, met de reden erbij:
   kind wint. Hier is dat de binnenste matrix, met elke top-level sleutel van
   het tenantbestand als param. Een tenantbestand met
   `metadata.annotations."nextcloud.platform/apiserver-cidrs"` zou de annotatie
-  van de cluster-Secret dus overschrijven, en `classify-change.sh` ziet dat
-  als een gewone tenantwijziging, die automatisch wordt gepromoveerd. Dat
-  blijft bewust zo: zo'n sleutel staat in een tenantbestand en hoort bij de
-  tenant, en de verplichte check met `validate-values.sh` op de PR is de
-  bewaking. De validator weigert daarom `metadata`, `name`, `nameNormalized`, `server`,
-  `project` en `values` (de params van de clusters-generator), `demoTenant` en
-  `reason` (de lijst) en `path` en `allowlist` (de padparams), ook via een
-  merge key, een tweede document of een lijst. Een merge key op het hoogste
-  niveau weigert hij zelf ook: yq laat bij `explode(.)` een merge key met een
-  inline map vallen, die een YAML-parser als die van Argo wel samenvoegt. Kan
-  yq het bestand niet lezen, dan weigert de validator het. Afgevallen: de
+  van de cluster-Secret dus overschrijven. `classify-change.sh` ziet zo'n
+  bestand bewust als een gewone tenantwijziging: de sleutel staat in een
+  tenantbestand en hoort bij de tenant. De bewaking is
+  `check-tenant-params.sh`, op twee plekken: `validate-values.sh` draait hem
+  op de PR, en `promote-tenant-changes.yaml` en `scheduled-merge.yaml`
+  draaien hem vlak voor elke push naar `release` en `release-accept` op de
+  commit die ze promoveren. Een merge met bypass slaat de PR-check over,
+  maar niet die bij de promotie: weigert hij, dan schuift geen ref en opent
+  de workflow een issue. Het script weigert `metadata`, `name`,
+  `nameNormalized`, `server`, `project` en `values` (de params van de
+  clusters-generator), `demoTenant` en `reason` (de lijst) en `path` en
+  `allowlist` (de padparams), ook via een merge key, een tweede document of
+  een lijst. Verder weigert hij wat yq en Argo verschillend lezen: een merge
+  key op het hoogste niveau (yq laat bij `explode(.)` een merge key met een
+  inline map vallen), een tag buiten `!!map`, `!!seq`, `!!str`, `!!int`,
+  `!!float`, `!!bool`, `!!null` en `!!merge`, ook op een sleutel (go-yaml
+  decodeert een `!!binary`-sleutel naar de tekst erachter), een submap onder
+  `values/tenants/` (de legacy glob van Argo laat `*` over `/` lopen) en een
+  symlink (git geeft het pad, Argo de inhoud). Kan yq het bestand niet
+  lezen, dan weigert hij het ook. Afgevallen: de
   clusters-generator als eerste kind, zodat de cluster wint. Dan krijgt het
   pad in de binnenste matrix de verkeerde params (vorige punt), en een sleutel
   die op de Secret ontbreekt, vult het tenantbestand bij een diepe merge nog

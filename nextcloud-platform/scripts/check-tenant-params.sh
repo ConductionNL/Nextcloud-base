@@ -213,7 +213,10 @@ check_commit() {
     # De lijst van demo-tenants is optioneel: zonder lijst maakt de
     # ApplicationSet van de herbouw niets.
     if git cat-file -e "${sha}:${ALLOWLIST_IN_GIT}" 2>/dev/null; then
-        if git show "${sha}:${ALLOWLIST_IN_GIT}" >"$work/allowlist.yaml" 2>/dev/null; then
+        mode="$(git ls-tree --full-tree "$sha" -- "$ALLOWLIST_IN_GIT" | cut -d' ' -f1)"
+        if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
+            err "$sha:$ALLOWLIST_IN_GIT: geen gewoon bestand (mode $mode, bijvoorbeeld een symlink). Git en Argo lezen dat niet gelijk; zet de lijst zelf in dit bestand."
+        elif git show "${sha}:${ALLOWLIST_IN_GIT}" >"$work/allowlist.yaml" 2>/dev/null; then
             check_allowlist "$work/allowlist.yaml" "$sha:$ALLOWLIST_IN_GIT"
         else
             err "$sha:$ALLOWLIST_IN_GIT: kan het bestand niet uit git lezen."
@@ -255,7 +258,9 @@ elif [ "$1" = "--commit" ]; then
     check_commit "$2"
 elif [ "$1" = "--allowlist" ]; then
     [ $# -eq 2 ] || usage
-    if [ -r "$2" ]; then
+    if [ -L "$2" ]; then
+        err "$2: een symlink als lijst van demo-tenants is niet toegestaan. Zet de lijst zelf in dit bestand."
+    elif [ -r "$2" ]; then
         check_allowlist "$2" "$2"
     else
         err "$2: bestand bestaat niet of is niet leesbaar."
