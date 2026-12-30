@@ -128,7 +128,9 @@ Praktisch betekent dat:
   sloopt komt niet verder.
 - **`release-accept` en `release` verschuiven alleen via de scheduled workflow**, of
   met de hand: `git push origin main:release-accept` en daarna `main:release`
-  (fast-forward).
+  (fast-forward). Draai eerst
+  `bash nextcloud-platform/scripts/check-tenant-params.sh --commit main`; de
+  workflows doen dat ook, en promoveren niet als hij faalt.
 - **Rollback per laag is een pointer terugzetten**, geen revert:
   `git push --force-with-lease origin <oude-sha>:refs/heads/release`.
 - Tenant-apps staan nog steeds op `automated` met `selfHeal` — dat corrigeert

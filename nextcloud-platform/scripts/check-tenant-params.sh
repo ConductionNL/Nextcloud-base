@@ -42,6 +42,7 @@ readonly PLATFORM_DIR="nextcloud-platform"
 readonly TENANT_DIR_IN_GIT="${PLATFORM_DIR}/values/tenants"
 
 TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project values demoTenant reason path allowlist)
+TENANT_ALLOWED_TAGS=('!!map' '!!seq' '!!str' '!!int' '!!float' '!!bool' '!!null' '!!merge')
 
 ERRORS=0
 err() {
@@ -58,22 +59,27 @@ err() {
 # met een inline map (`<<: {metadata: ...}`) vallen, terwijl een YAML-parser als
 # die van Argo hem wel samenvoegt. De niveaus kiezen we op soort (kind), niet op
 # tag: een tag op de root-map (`--- !x`) verandert de tag, maar Argo (go-yaml)
-# leest de map toch. Een tag buiten de kern-tags (`!!map`, `!!str` enzovoort)
-# weigeren we ook, in het hele bestand.
+# leest de map toch. Een tag buiten een korte lijst (TENANT_ALLOWED_TAGS)
+# weigeren we ook, in het hele bestand en op sleutels net zo goed als op
+# waarden: go-yaml decodeert bijvoorbeeld een `!!binary`-sleutel naar de tekst
+# erachter, zodat `!!binary bWV0YWRhdGE=` voor Argo `metadata` is en voor yq niet.
 check_tenant_file() {
-    local path="$1" label="$2" keys raw_keys custom_tags key reserved
+    local path="$1" label="$2" keys raw_keys tags tag key reserved
     local levels='(select(kind == "map"), (select(kind == "seq") | .[] | select(kind == "map"))) | keys | .[]'
     if ! keys="$(yq eval "explode(.) | $levels" "$path" 2>/dev/null)" \
         || ! raw_keys="$(yq eval "$levels" "$path" 2>/dev/null)" \
-        || ! custom_tags="$(yq eval '.. | tag | select(test("^!!") | not)' "$path" 2>/dev/null | sort -u)"; then
+        || ! tags="$(yq eval '(.. | tag), (.. | select(kind == "map") | keys | .[] | tag)' "$path" 2>/dev/null | sort -u)"; then
         err "$label: kan de sleutels niet lezen (yq kan het bestand niet lezen), dus is niet uit te sluiten dat er een gereserveerde top-level sleutel in staat."
         return 0
     fi
-    while IFS= read -r key; do
-        if [ -n "$key" ]; then
-            err "$label: tag \`$key\` is niet toegestaan, alleen de kern-tags van YAML (\`!!map\`, \`!!str\` enzovoort). yq en Argo lezen een eigen tag niet gelijk, dus kan hij een gereserveerde sleutel verbergen."
-        fi
-    done <<<"$custom_tags"
+    while IFS= read -r tag; do
+        case " ${TENANT_ALLOWED_TAGS[*]} " in
+            *" $tag "*) ;;
+            *)
+                err "$label: tag \`$tag\` is niet toegestaan, alleen ${TENANT_ALLOWED_TAGS[*]}. yq en Argo lezen andere tags niet gelijk, dus kan zo'n tag een gereserveerde sleutel verbergen."
+                ;;
+        esac
+    done <<<"$tags"
     while IFS= read -r key; do
         if [ "$key" = "<<" ]; then
             err "$label: een merge key (\`<<\`) op het hoogste niveau is niet toegestaan. yq en Argo lezen hem niet altijd gelijk, dus kan hij een gereserveerde sleutel verbergen. Zet tenantinstellingen onder \`tenant:\`."
@@ -98,17 +104,34 @@ check_commit() {
     work="$(mktemp -d)"
     # shellcheck disable=SC2064 # het pad staat nu vast
     trap "rm -rf '$work'" EXIT
-    local listing
-    if ! listing="$(git ls-tree -r --name-only --full-tree "$sha" -- "$TENANT_DIR_IN_GIT/")"; then
+    local listing meta mode rel
+    if ! listing="$(git ls-tree -r --full-tree "$sha" -- "$TENANT_DIR_IN_GIT/")"; then
         err "$sha: kan $TENANT_DIR_IN_GIT/ niet lezen."
         return 0
     fi
-    while IFS= read -r path; do
-        case "${path##*/}" in
+    # Geen submappen: de git-generator leest `tenants/tenant-*.yaml` met
+    # legacy globbing, waarin `*` over `/` heen loopt, zodat ook
+    # `tenants/tenant-x/values.yaml` een tenantbestand is. Elke submap weigeren
+    # is eenvoudiger en geldt voor beide manieren van globben. Alleen gewone
+    # bestanden (100644, 100755): een symlink leest git als het pad waar hij
+    # naar wijst, Argo als de inhoud daarvan.
+    while IFS=$'\t' read -r meta path; do
+        [ -n "$path" ] || continue
+        mode="${meta%% *}"
+        rel="${path#"$TENANT_DIR_IN_GIT"/}"
+        if [[ "$rel" == */* ]]; then
+            err "$sha:$path: een submap onder $TENANT_DIR_IN_GIT/ is niet toegestaan. Argo leest \`tenant-*.yaml\` ook in submappen; zet tenantbestanden direct in $TENANT_DIR_IN_GIT/."
+            continue
+        fi
+        case "$rel" in
             tenant-*.yaml) ;;
             *) continue ;;
         esac
         n=$((n + 1))
+        if [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; then
+            err "$sha:$path: geen gewoon bestand (mode $mode, bijvoorbeeld een symlink). Git en Argo lezen dat niet gelijk; zet de inhoud zelf in het tenantbestand."
+            continue
+        fi
         if ! git show "${sha}:${path}" >"$work/$n.yaml" 2>/dev/null; then
             err "$sha:$path: kan het bestand niet uit git lezen."
             continue
@@ -120,6 +143,24 @@ check_commit() {
     fi
 }
 
+# check_dir <map>: de tenantmap in de werkboom (validate-values.sh zonder
+# argumenten). Dezelfde regels als bij --commit: geen submappen en geen
+# symlinks.
+check_dir() {
+    local dir="$1" entry
+    if [ ! -d "$dir" ]; then
+        err "$dir: geen map."
+        return 0
+    fi
+    while IFS= read -r -d '' entry; do
+        err "$entry: een submap onder de tenantmap is niet toegestaan. Argo leest \`tenant-*.yaml\` ook in submappen; zet tenantbestanden direct in de tenantmap."
+    done < <(find "$dir" -mindepth 1 -type d -print0)
+    while IFS= read -r -d '' entry; do
+        err "$entry: een symlink in de tenantmap is niet toegestaan. Git en Argo lezen hem niet gelijk; zet de inhoud zelf in het tenantbestand."
+    done < <(find "$dir" -mindepth 1 -type l -print0)
+}
+
+# --dir <map> controleert de tenantmap zelf (submappen, symlinks).
 usage() {
     echo "Usage: $0 <tenantbestand>... | --commit <sha>" >&2
     exit 2
@@ -128,11 +169,18 @@ usage() {
 [ $# -gt 0 ] || usage
 command -v yq >/dev/null 2>&1 || { err "yq ontbreekt."; exit 1; }
 
-if [ "$1" = "--commit" ]; then
+if [ "$1" = "--dir" ]; then
+    [ $# -eq 2 ] || usage
+    check_dir "$2"
+elif [ "$1" = "--commit" ]; then
     [ $# -eq 2 ] || usage
     check_commit "$2"
 else
     for f in "$@"; do
+        if [ -L "$f" ]; then
+            err "$f: een symlink als tenantbestand is niet toegestaan. Zet de inhoud zelf in het tenantbestand."
+            continue
+        fi
         if [ ! -r "$f" ]; then
             err "$f: bestand bestaat niet of is niet leesbaar."
             continue
