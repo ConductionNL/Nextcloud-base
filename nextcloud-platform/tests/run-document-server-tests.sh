@@ -490,13 +490,48 @@ for f in "$SCRIPT_DIR"/../values/env/*.yaml "$SCRIPT_DIR"/../values/db/*.yaml "$
 done
 check "geen env-, db- of canary-bestand met een andere klasse:${other:- geen}" test -z "$other"
 check "zonder override geen ingress-blok (de chart-default geldt)" test "$(yq '.documentServer.ingress' "$WORK/v-min.yaml")" = "null"
-{ cat "$WORK/min.yaml"; printf 'ingress:\n  className: traefik\n'; } >"$WORK/class.yaml"
+{ cat "$WORK/min.yaml"; printf 'ingress:\n  className: nginx\n'; } >"$WORK/class.yaml"
 ds_values "$WORK/class.yaml" >"$WORK/v-class.yaml"
 helm template t "$CHART" -n officeeu-prod -f "$WORK/v-class.yaml" >"$WORK/m-class.yaml" || true # een renderfout telt hieronder als mis
-check "een tenant-override gaat mee naar de WOPI-Ingress" test \
-    "$(sel 'select(.kind == "Ingress" and .metadata.name == "richdocuments-wopi-deny") | .spec.ingressClassName' "$WORK/m-class.yaml")" = "traefik"
+check "een tenant-override nginx gaat mee naar de WOPI-Ingress" test \
+    "$(sel 'select(.kind == "Ingress" and .metadata.name == "richdocuments-wopi-deny") | .spec.ingressClassName' "$WORK/m-class.yaml")" = "nginx"
 check "cert-manager-issuer blijft de default" test \
     "$(sel 'select(.kind == "Ingress" and .metadata.name == "collabora") | .metadata.annotations["cert-manager.io/cluster-issuer"]' "$WORK/m-class.yaml")" = "letsencrypt-prod"
+finish
+
+start "appset document server: een andere klasse dan nginx (traefik) rendert niet, in dedicated en shared (de deny faalt daar open)"
+{ cat "$WORK/min.yaml"; printf 'ingress:\n  className: traefik\n'; } >"$WORK/class-t.yaml"
+yq '.tenant.components.documentServer.mode = "shared"' "$WORK/class-t.yaml" >"$WORK/class-ts.yaml"
+for f in class-t class-ts; do
+    ds_values "$WORK/$f.yaml" >"$WORK/v-$f.yaml"
+    check "$f: de klasse komt door de ApplicationSet" test "$(yq '.documentServer.ingress.className' "$WORK/v-$f.yaml")" = "traefik"
+    set +e
+    err="$(helm template t "$CHART" -n officeeu-prod -f "$WORK/v-$f.yaml" 2>&1)"
+    rc=$?
+    set -e
+    check "$f: exit niet 0" test "$rc" -ne 0
+    check "$f: melding" grep -qF 'documentServer.ingress.className "traefik": alleen nginx' <<<"$err"
+done
+expect_fail 'alleen nginx' "${ON[@]}" --set documentServer.ingress.className=traefik
+finish
+
+start "appset document server: een ingress die geen map is (true, tekst, lijst) breekt de ApplicationSet niet"
+for v in 'true' 'nginx' '[nginx]'; do
+    { cat "$WORK/min.yaml"; printf 'ingress: %s\n' "$v"; } >"$WORK/ing.yaml"
+    set +e
+    ds_values "$WORK/ing.yaml" >"$WORK/v-ing.yaml" 2>"$WORK/v-ing.err"
+    rc=$?
+    set -e
+    check "ingress: $v rendert ($(head -c 200 "$WORK/v-ing.err"))" test "$rc" -eq 0
+    check "ingress: $v geeft geen ingress-blok" test "$(yq '.documentServer.ingress' "$WORK/v-ing.yaml")" = "null"
+    { cat "$BASELINE"; printf 'ingress: %s\n' "$v"; } >"$WORK/ing-fixture.yaml"
+    set +e
+    out="$(VALIDATE_TENANT_DIR="$VV_DIR" bash "$VALIDATOR" "$WORK/ing-fixture.yaml" 2>&1)"
+    rc=$?
+    set -e
+    check "ingress: $v: validate-values.sh weigert" test "$rc" -ne 0
+    check "ingress: $v: melding" grep -qF 'ingress moet een map zijn' <<<"$out"
+done
 finish
 
 start "appset document server: eigen host, tag en resources"

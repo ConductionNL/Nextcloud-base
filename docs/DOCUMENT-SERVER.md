@@ -55,8 +55,9 @@ Optioneel, alleen bij `mode: dedicated`:
 - een office-host die al de office-host van een andere tenant is, de
   Nextcloud-host van een tenant, of `office.demo.commonground.nu`; een tenant
   op een eigen domein zonder expliciete `host`;
-- de component samen met `tenant.gateway.nextcloud: true` (zie "Het publieke
-  WOPI-pad").
+- de component samen met `tenant.gateway.nextcloud: true`, of met een
+  `ingress.className` anders dan `nginx` (zie "Het publieke WOPI-pad");
+- een top-level `ingress` die geen map is (voor elke tenant).
 
 Die vormcontroles draaien ook bij `enabled: false`. Staat `richdocuments` in
 `apps.enabled` zonder de component, of met `enabled: false`, dan geeft de
@@ -131,8 +132,9 @@ kubectl -n argocd get secret -l argocd.argoproj.io/secret-type=cluster
 ```
 
 Bestaat hij, zet dan eerst de annotatie en daarna het label erop. Andersom
-staat er even een gelabelde Secret zonder annotatie, en dan levert de
-ApplicationSet voor die tijd niets op:
+staat er even een gelabelde Secret zonder annotatie, en dan staan de
+Applications `nc-<tenant>-document-server` voor die tijd op fout (de chart
+weigert een lege allowlist):
 
 ```bash
 kubectl -n argocd annotate secret <naam-van-de-secret> \
@@ -245,13 +247,25 @@ Dit hangt van twee dingen af:
   default gelijk is aan `ingress.className` in `values/common.yaml`, en dat
   geen env-, db- of canary-bestand een andere zet. Verandert de klasse in
   `values/common.yaml`, dan faalt de suite tot de chart-default meeverandert;
-  zet een tenant hem zelf, dan neemt de ApplicationSet hem over.
+  zet een tenant hem zelf, dan neemt de ApplicationSet hem over. Een
+  `ingress` in een tenantbestand moet een map zijn: de validator weigert iets
+  anders, en de ApplicationSet maakt er een lege map van, zodat één fout
+  bestand de andere tenants niet stillegt.
 - **Een 503 voor een Service zonder endpoints.** ingress-nginx doet dat. Een
   andere controller hoeft dat niet: de Kubernetes Ingress-provider van Traefik
   slaat een backend zonder endpoints over tenzij `allowEmptyServices: true`
   aan staat, en dan valt het pad door naar `/` van Nextcloud (zo bekend uit
-  de review, niet nagelezen in de broncode van Traefik en niet gemeten). Op Traefik dus `allowEmptyServices: true`, of
-  een expliciete deny-middleware op deze paden, voor de klasse wisselt.
+  de review, niet nagelezen in de broncode van Traefik en niet gemeten). De
+  deny faalt daar dus open.
+
+Daarom faalt het dicht: alleen `nginx` mag. De chart weigert te renderen met
+een andere `documentServer.ingress.className`, en de validator weigert een
+tenant met `documentServer` en een andere `ingress.className`. De
+Application staat dan op fout in plaats van groen met een open WOPI-pad. Ook
+de Collabora-Ingress leunt op ingress-nginx (`upstream-hash-by`, de
+websocket-timeouts). Een andere controller komt er pas bij met een geteste
+deny voor die controller: `allowEmptyServices: true` of een expliciete
+deny-middleware op deze paden.
 
 Grens: dit staat op de Ingress. Een tenant achter de Gateway API-route
 (`tenant.gateway.nextcloud: true`) zou het pad open laten; de validator

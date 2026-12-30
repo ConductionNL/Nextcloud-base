@@ -77,7 +77,8 @@ documentServer:
     # Gelijk aan ingress.className in nextcloud-platform/values/common.yaml
     # (run-document-server-tests.sh toetst dat): de WOPI-Ingress moet op
     # dezelfde controller staan als de Nextcloud-Ingress. Een tenant die zijn
-    # eigen ingress.className zet, krijgt die via de ApplicationSet.
+    # eigen ingress.className zet, krijgt die via de ApplicationSet. Alleen
+    # nginx rendert: de deny is alleen op ingress-nginx getest.
     className: nginx
     clusterIssuer: letsencrypt-prod
 
