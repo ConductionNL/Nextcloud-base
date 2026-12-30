@@ -108,8 +108,8 @@ spec:
             {{- /* Heeft de Secret geen enkele annotatie, dan laat de clusters-generator .metadata.annotations weg (argo-cd v3.4.6, cluster.go); index op nil breekt dan de hele ApplicationSet. Daarom eerst een lege map, dan wordt een ontbrekende annotatie "". */ -}}
             {{- $ann := default dict (default dict .metadata).annotations }}
             {{- $cidrs := default "" (index $ann "nextcloud.platform/pod-cidrs") }}
-            {{- /* Dezelfde ingress-klasse als de Nextcloud-Ingress, anders zet de WOPI-Ingress op een andere controller niets dicht. Default uit values/common.yaml (ingress.className), een tenantbestand kan hem overschrijven; run-document-server-tests.sh toetst dat de chart-default gelijk is. */ -}}
-            {{- $ncIngress := default dict .ingress }}
+            {{- /* Dezelfde ingress-klasse als de Nextcloud-Ingress: een tenant die ingress.className zet, geeft hem hier door. De chart weigert alles behalve nginx (de deny werkt alleen daar), zodat een andere klasse zichtbaar faalt in plaats van het WOPI-pad open te laten. Een ingress die geen map is, wordt een lege map, anders breekt index de hele ApplicationSet; de validator weigert hem ook. */ -}}
+            {{- $ncIngress := .ingress }}{{- if not (kindIs "map" $ncIngress) }}{{- $ncIngress = dict }}{{- end }}
             {{- $ingressClass := default "" (index $ncIngress "className") }}
             tenant:
               name: {{ $name | toJson }}

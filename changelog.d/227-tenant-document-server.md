@@ -23,7 +23,9 @@ naast de tenant, met de app `richdocuments`.
   in de matrix een param van de cluster-Secret kunnen overschrijven of
   aanvullen (`metadata`, `name`, `nameNormalized`, `server`, `project`,
   `values`, `demoTenant`, `reason`, `path`, `allowlist`). De WOPI-Ingress
-  krijgt de ingress-klasse van de Nextcloud-Ingress.
+  krijgt de ingress-klasse van de Nextcloud-Ingress; alleen `nginx` rendert
+  (chart en validator), omdat de deny alleen daar getest is. Een `ingress`
+  die geen map is, weigert de validator en breekt de ApplicationSet niet.
 - `nextcloud-tenants`: alleen voor zo'n tenant vier env-vars voor de hook en
   het interne trusted domain. Alle bestaande tenants renderen byte-gelijk.
 - Conduction-apps-hook (`values/common.yaml`): zet met

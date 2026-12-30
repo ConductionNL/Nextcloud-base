@@ -16,6 +16,9 @@ elk template aangeroepen, zodat er nooit een halve set ontstaat.
 {{- if not (regexMatch "^[0-9]+([.][0-9]+){4}@sha256:[0-9a-f]{64}$" (toString $ds.image.tag)) -}}
 {{- fail (printf "documentServer.image.tag %q is geen vaste versie met digest, zoals 26.04.7.1.1@sha256:<64 hex>." (toString $ds.image.tag)) -}}
 {{- end -}}
+{{- if ne (toString $ds.ingress.className) "nginx" -}}
+{{- fail (printf "documentServer.ingress.className %q: alleen nginx. De WOPI-Ingress zet het publieke WOPI-pad dicht met een Service zonder endpoints, en alleen ingress-nginx antwoordt dan 503; Traefik slaat zo'n backend over en laat het pad open. De Collabora-Ingress gebruikt annotaties van ingress-nginx. Eerst een geteste deny voor de andere controller." (toString $ds.ingress.className)) -}}
+{{- end -}}
 {{- range $ds.wopiHosts -}}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" (toString .namespace)) -}}
 {{- fail (printf "documentServer.wopiHosts: namespace %q is geen geldige namespace." (toString .namespace)) -}}

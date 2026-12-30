@@ -660,6 +660,20 @@ validate_frontend_branding() {
     return 0
 }
 
+# Een top-level `ingress` in een tenantbestand gaat als values naar de
+# Nextcloud-chart en wordt gelezen door de ApplicationSet
+# nextcloud-tenant-document-server (ingress.className). Iets anders dan een
+# map is in de chart een fout en zou in een template een renderfout geven.
+validate_ingress_shape() {
+    local file="$1" type
+    type=$(yq eval '.ingress | type' "$file" 2>/dev/null)
+    if [ "$type" != "!!null" ] && [ "$type" != "!!map" ]; then
+        log_error "$file: ingress moet een map zijn (bv. ingress: {className: nginx}), niet $type."
+        return 1
+    fi
+    return 0
+}
+
 # Optionele componenten per tenant (tenant.components.*). Elke sleutel hier
 # heeft een eigen ApplicationSet die hem leest; een sleutel die niemand leest
 # wordt stil genegeerd, dus die weigeren we.
@@ -967,6 +981,17 @@ validate_document_server() {
         has_error=1
     fi
 
+    # De WOPI-Ingress zet het pad dicht met een Service zonder endpoints. Dat
+    # is alleen getest op ingress-nginx (503). Traefik slaat zo'n backend over
+    # (zonder allowEmptyServices), en dan valt het pad door naar Nextcloud.
+    # De ApplicationSet geeft ingress.className door; de chart weigert ook.
+    local ingress_class
+    ingress_class=$(yq eval '.ingress.className // ""' "$file" 2>/dev/null)
+    if [ -n "$ingress_class" ] && [ "$ingress_class" != "nginx" ]; then
+        log_error "$file: ingress.className '$ingress_class' samen met tenant.components.documentServer: de WOPI-Ingress zet het publieke WOPI-pad alleen op ingress-nginx dicht. Op een andere controller (bv. Traefik, die een backend zonder endpoints overslaat) staat het pad open. Alleen nginx, tot er een geteste deny voor die controller is (docs/DOCUMENT-SERVER.md, \"Het publieke WOPI-pad\")."
+        has_error=1
+    fi
+
     # Zonder image.tag geldt de vloot-default uit values/common.yaml. Argo
     # legt daar nog values/env/<omgeving>.yaml, values/db/<type>.yaml en de
     # canary-overrides tussen; die zetten nu geen image.tag. Gaat een van die
@@ -1058,6 +1083,7 @@ validate_tenant_file() {
     validate_frontend_image "$file" || ((file_errors++))
     validate_frontend_keys "$file" || ((file_errors++))
     validate_frontend_branding "$file" || ((file_errors++))
+    validate_ingress_shape "$file" || ((file_errors++))
     validate_document_server "$file" || ((file_errors++))
     check_for_secrets "$file" || true  # Warnings only
     
