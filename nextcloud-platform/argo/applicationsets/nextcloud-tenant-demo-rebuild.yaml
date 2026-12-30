@@ -46,6 +46,11 @@
 # validate-values.sh in elk tenantbestand de top-level sleutels `metadata`,
 # `name`, `nameNormalized`, `server`, `project`, `values`, `demoTenant`,
 # `reason`, `path` en `allowlist` (validate_tenant_reserved_top_level_keys).
+# De elementen van de lijst zitten ook in dat eerste kind en winnen net zo:
+# validate_demo_rebuild_allowlist weigert in elk element elke sleutel behalve
+# `demoTenant` en `reason`, ook via een merge key. Beide checks staan in
+# scripts/check-tenant-params.sh, dat ook vlak voor elke promotie naar
+# `release` en `release-accept` draait.
 #
 # Bewust GEEN preserveResourcesOnDeletion (anders dan nextcloud-tenants en
 # nextcloud-tenant-routes): deze Application bezit niets met data, alleen een
