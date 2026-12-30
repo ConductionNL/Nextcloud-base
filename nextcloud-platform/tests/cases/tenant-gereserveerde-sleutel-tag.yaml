@@ -1,0 +1,16 @@
+--- !x
+tenant:
+  name: canary-accept
+  environment: accept
+  wave: "0"
+  dbType: postgres
+  apps:
+    enabled:
+      - opencatalogi
+      - openconnector
+      - openregister
+# Een eigen tag op de root-map: yq geeft hem `!x` als tag, go-yaml (Argo)
+# leest de map toch, dus metadata komt als param mee.
+metadata:
+  annotations:
+    nextcloud.platform/apiserver-cidrs: "198.51.100.9/32"

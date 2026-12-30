@@ -16,3 +16,12 @@ YAML-parser als die van Argo hem wel samenvoegt. Zo kwam een top-level
 nu ook zonder `explode(.)` en weigert een merge key op het hoogste niveau.
 Geen tenantbestand gebruikt er een. Nieuwe validator-case
 `tenant-gereserveerde-sleutel-merge-inline`; zonder de fix faalt hij.
+
+De check koos de niveaus op tag (`!!map`, `!!seq`). Een eigen tag op de
+root-map (`--- !x`) veranderde de tag, dus las de check geen enkele sleutel
+en kwam `metadata` erdoor, terwijl Argo (go-yaml) de map op soort leest en de
+tag negeert. Nu kiest de check op soort (`kind`) en weigert hij elke tag
+buiten de kern-tags van YAML, in het hele bestand; geen tenantbestand gebruikt
+er een. De melding bij een yq-fout noemt niet meer `explode(.)`, want ook de
+gewone leesactie kan falen. Nieuwe validator-case
+`tenant-gereserveerde-sleutel-tag`; met de oude selectie faalt hij.

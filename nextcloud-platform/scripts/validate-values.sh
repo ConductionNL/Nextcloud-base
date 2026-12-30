@@ -149,16 +149,26 @@ TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project valu
 # leest een lijst als een rij param-sets. Ook zonder explode(.), en een merge key
 # zelf (`<<`) op dat niveau is geweigerd: yq laat bij explode(.) een merge key
 # met een inline map (`<<: {metadata: ...}`) vallen, terwijl een YAML-parser als
-# die van Argo hem wel samenvoegt. Kan yq het bestand niet lezen, dan is niets
-# uitgesloten en weigeren we het.
+# die van Argo hem wel samenvoegt. De niveaus kiezen we op soort (kind), niet op
+# tag: een tag op de root-map (`--- !x`) verandert de tag, maar Argo (go-yaml)
+# leest de map toch. Een tag buiten de kern-tags (`!!map`, `!!str` enzovoort)
+# weigeren we ook, in het hele bestand. Kan yq het bestand niet lezen, dan is
+# niets uitgesloten en weigeren we het.
 validate_tenant_reserved_top_level_keys() {
-    local file="$1" keys raw_keys key reserved has_error=0
-    local levels='(select(tag == "!!map"), (select(tag == "!!seq") | .[] | select(tag == "!!map"))) | keys | .[]'
+    local file="$1" keys raw_keys custom_tags key reserved has_error=0
+    local levels='(select(kind == "map"), (select(kind == "seq") | .[] | select(kind == "map"))) | keys | .[]'
     if ! keys="$(yq eval "explode(.) | $levels" "$file" 2>/dev/null)" \
-        || ! raw_keys="$(yq eval "$levels" "$file" 2>/dev/null)"; then
-        log_error "$file: kan de sleutels niet lezen (yq faalt op explode(.)), dus is niet uit te sluiten dat er een gereserveerde top-level sleutel in staat."
+        || ! raw_keys="$(yq eval "$levels" "$file" 2>/dev/null)" \
+        || ! custom_tags="$(yq eval '.. | tag | select(test("^!!") | not)' "$file" 2>/dev/null | sort -u)"; then
+        log_error "$file: kan de sleutels niet lezen (yq kan het bestand niet lezen), dus is niet uit te sluiten dat er een gereserveerde top-level sleutel in staat."
         return 1
     fi
+    while IFS= read -r key; do
+        if [ -n "$key" ]; then
+            log_error "$file: tag \`$key\` is niet toegestaan, alleen de kern-tags van YAML (\`!!map\`, \`!!str\` enzovoort). yq en Argo lezen een eigen tag niet gelijk, dus kan hij een gereserveerde sleutel verbergen."
+            has_error=1
+        fi
+    done <<<"$custom_tags"
     while IFS= read -r key; do
         if [ "$key" = "<<" ]; then
             log_error "$file: een merge key (\`<<\`) op het hoogste niveau is niet toegestaan. yq en Argo lezen hem niet altijd gelijk, dus kan hij een gereserveerde sleutel verbergen. Zet tenantinstellingen onder \`tenant:\`."
