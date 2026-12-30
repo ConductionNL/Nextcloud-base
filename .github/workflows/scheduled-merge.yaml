@@ -114,6 +114,18 @@ jobs:
           # Volledige historie: nodig om te reverten en om `release` te verzetten.
           fetch-depth: 0
 
+      # Dezelfde gepinde yq als governance-check.yaml: check-tenant-params.sh
+      # moet bij de promotie hetzelfde lezen als op de PR (explode, kind, tags).
+      - name: yq installeren (gepind)
+        env:
+          YQ_VERSION: v4.44.3
+        run: |
+          set -euo pipefail
+          sudo curl -fsSL -o /usr/local/bin/yq \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
+
       - name: Controleer tijdvenster (Europe/Amsterdam)
         id: window
         shell: bash
@@ -318,17 +330,18 @@ jobs:
           # Vlak voor de push draait check-tenant-params.sh op precies die
           # commit, dezelfde check als validate-values.sh op de PR. Die op de PR
           # is te omzeilen (een merge met bypass); deze niet. Faalt hij, dan
-          # schuift deze ref niet, stopt de run met een issue en blijft main
-          # zoals hij is.
+          # schuift deze ref niet en stopt de run met een issue. De merge van
+          # deze PR op main draait hij niet terug.
           promote_to() {
             local ref="$1" sha="$2" params_out
             if ! params_out="$(bash nextcloud-platform/scripts/check-tenant-params.sh \
               --commit "${sha}" 2>&1)"; then
               echo "${params_out}"
-              escalate "Scheduled merge: ${ref} niet gepromoveerd, tenantbestand met verboden params" \
-                "\`check-tenant-params.sh\` weigert een tenantbestand op ${sha}. \`${ref}\` is niet
-          naar die commit verschoven; main is niet aangeraakt en staat op ${sha}. Herstel het
-          bestand op main met een nieuwe PR.
+              escalate "Scheduled merge: PR #${pr} niet gepromoveerd naar ${ref}, tenantbestand met verboden params" \
+                "\`check-tenant-params.sh\` weigert een tenantbestand op ${sha}. PR #${pr} is
+          in deze run al gemerged: hij blijft op main en dus op canary staan, deze run draait
+          hem niet terug. \`${ref}\` is niet naar ${sha} verschoven. Herstel het bestand op
+          main met een nieuwe PR.
 
           \`\`\`
           ${params_out}
