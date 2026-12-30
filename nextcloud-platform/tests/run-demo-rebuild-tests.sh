@@ -369,14 +369,15 @@ check "en de chart rendert het ook niet" not helm template t "$CHART" -n klant-p
     --set tenant.name=klant-prod --set demoRebuild.confirmWipe=klant-prod --set 'apiServer.cidrs={192.0.2.1/32}' >/dev/null 2>&1
 finish
 
-# De echte validate-values.sh op een lijst: een kopie van het script in een
-# eigen boom (REPO_ROOT is de map boven scripts/), met de lijst als
+# De echte validate-values.sh op een lijst: een kopie van de scripts (de
+# validator roept andere scripts uit zijn map aan) in een eigen boom
+# (REPO_ROOT is de map boven scripts/), met de lijst als
 # values/demo-rebuild-tenants.yaml en een geldig tenantbestand zonder het blok.
 # Zo draait de functie validate_demo_rebuild_allowlist zelf, niet een
 # nagebouwde regex.
 VV="$WORK/vv"
 mkdir -p "$VV/scripts" "$VV/values/tenants"
-cp "$REPO_ROOT/nextcloud-platform/scripts/validate-values.sh" "$VV/scripts/"
+cp "$REPO_ROOT"/nextcloud-platform/scripts/*.sh "$VV/scripts/"
 cp "$REPO_ROOT/nextcloud-platform/values/common.yaml" "$VV/values/"
 cp -r "$REPO_ROOT/nextcloud-platform/values/env" "$VV/values/"
 cp -r "$REPO_ROOT/nextcloud-platform/policy" "$VV/"
