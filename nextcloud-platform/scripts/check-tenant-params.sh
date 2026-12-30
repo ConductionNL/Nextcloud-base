@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 # role: tool
 #
-# check-tenant-params.sh: weigert in tenantbestanden wat in een matrix van een
-# ApplicationSet een param van een ander kind kan overschrijven.
+# check-tenant-params.sh: weigert in tenantbestanden en in de lijst van
+# demo-tenants wat in een matrix van een ApplicationSet een param van een ander
+# kind kan overschrijven.
 #
 # Een ApplicationSet die tenantbestanden in een matrix met een andere generator
 # combineert, voegt de params van beide kinderen samen met mergo (WithOverride;
@@ -31,7 +32,8 @@
 #
 # Usage:
 #   ./check-tenant-params.sh <tenantbestand>...   # losse bestanden
-#   ./check-tenant-params.sh --commit <sha>       # alle tenantbestanden op die commit
+#   ./check-tenant-params.sh --allowlist <lijst>  # de lijst van demo-tenants
+#   ./check-tenant-params.sh --commit <sha>       # alle tenantbestanden en de lijst op die commit
 #
 # Uitvoer: per fout één regel `ERROR: <bestand>: <melding>` op stderr.
 # Exitstatus 0 als alles goed is, 1 bij een fout, 2 bij verkeerd gebruik.
@@ -40,6 +42,7 @@ set -euo pipefail
 
 readonly PLATFORM_DIR="nextcloud-platform"
 readonly TENANT_DIR_IN_GIT="${PLATFORM_DIR}/values/tenants"
+readonly ALLOWLIST_IN_GIT="${PLATFORM_DIR}/values/demo-rebuild-tenants.yaml"
 
 TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project values demoTenant reason path allowlist)
 
@@ -86,8 +89,74 @@ check_tenant_file() {
     done < <(printf '%s\n%s\n' "$keys" "$raw_keys" | sort -u)
 }
 
-# check_commit <sha>: elk tenantbestand onder values/tenants/ op die commit,
-# gelezen uit git en niet uit de werkboom. Geen enkel tenantbestand vinden is
+# check_allowlist <pad> <naam in de meldingen>: de lijst van demo-tenants. Hij
+# moet leesbare YAML zijn en een lijst van maps met alleen demoTenant en
+# reason; elke demoTenant is een tenantnaam als string (hij komt letterlijk in
+# het globpad van de git-generator), staat er één keer op en heeft een
+# niet-lege reason. Een element is, net als het tenantbestand, een param-set
+# van het eerste kind van de matrix en wint dus van de cluster-Secret.
+check_allowlist() {
+    local list="$1" label="$2"
+    local kind n i item_type item_keys item_key tenant tenant_type reason_type reason_len names=""
+    if ! kind="$(yq eval 'type' "$list" 2>&1)"; then
+        err "$label: geen geldige YAML: $kind"
+        return 0
+    fi
+    if [ "$kind" != "!!seq" ]; then
+        err "$label: moet een lijst zijn (\`- demoTenant: <tenant>\` met \`reason\`, of \`[]\`), maar is $kind."
+        return 0
+    fi
+    n="$(yq eval 'length' "$list")"
+    for i in $(seq 0 $((n - 1))); do
+        item_type="$(yq eval ".[$i] | type" "$list")"
+        if [ "$item_type" != "!!map" ]; then
+            err "$label: element $((i + 1)) moet een map zijn met demoTenant en reason, maar is $item_type."
+            continue
+        fi
+        # Alleen demoTenant en reason. De binnenste matrix is het eerste kind en
+        # wint; elke andere sleutel van een element (`metadata`, `tenant`)
+        # overschrijft het tenantbestand en de cluster-Secret. De sleutels na
+        # explode(.), zodat een merge key naar een anker niets verbergt, en
+        # zonder, zodat een merge key zelf (`<<`) ook geweigerd is: yq laat
+        # bij explode(.) een merge key met een inline map vallen, terwijl een
+        # YAML-parser als die van Argo hem wel samenvoegt.
+        if ! item_keys="$(yq eval "(.[$i] | keys | .[]), (explode(.) | .[$i] | keys | .[])" "$list" 2>/dev/null | sort -u)"; then
+            err "$label: element $((i + 1)): kan de sleutels niet lezen."
+            continue
+        fi
+        while IFS= read -r item_key; do
+            case "$item_key" in
+                demoTenant | reason | "") ;;
+                *)
+                    err "$label: element $((i + 1)): sleutel \`$item_key\` is niet toegestaan, alleen demoTenant en reason. Een andere sleutel overschrijft in de matrix het tenantbestand en de cluster-Secret."
+                            ;;
+            esac
+        done <<<"$item_keys"
+        tenant_type="$(yq eval ".[$i].demoTenant | type" "$list")"
+        # De ruwe waarde voor de melding: `//` zou ook `false` vervangen. Een
+        # ontbrekende sleutel geeft `null`.
+        tenant="$(yq eval ".[$i].demoTenant" "$list")"
+        if [ "$tenant_type" != "!!str" ] || ! [[ "$tenant" =~ ^[a-z][a-z0-9-]*$ ]]; then
+            err "$label: element $((i + 1)): demoTenant moet een tenantnaam zijn (kleine letters, cijfers, streepjes), niet: $tenant ($tenant_type)."
+        else
+            names+="$tenant"$'\n'
+        fi
+        reason_type="$(yq eval ".[$i].reason | type" "$list")"
+        reason_len=0
+        [ "$reason_type" = "!!str" ] && reason_len="$(yq eval ".[$i].reason | trim | length" "$list")"
+        if [ "$reason_len" -eq 0 ]; then
+            err "$label: element $((i + 1)) ($tenant): reason ontbreekt of is leeg. Zet erbij waarom dit een publieke demo zonder echte gegevens is."
+        fi
+    done
+    local dup
+    dup="$(printf '%s' "$names" | sort | uniq -d)"
+    if [ -n "$dup" ]; then
+        err "$label: demoTenant staat dubbel op de lijst: $(echo "$dup" | tr '\n' ' ')"
+    fi
+}
+
+# check_commit <sha>: elk tenantbestand onder values/tenants/ en de lijst van
+# demo-tenants op die commit, gelezen uit git en niet uit de werkboom. Geen enkel tenantbestand vinden is
 # een fout: dan klopt het pad of de commit niet.
 check_commit() {
     local sha="$1" work path n=0
@@ -118,10 +187,19 @@ check_commit() {
     if [ "$n" -eq 0 ]; then
         err "$sha: geen tenantbestanden onder $TENANT_DIR_IN_GIT/."
     fi
+    # De lijst van demo-tenants is optioneel: zonder lijst maakt de
+    # ApplicationSet van de herbouw niets.
+    if git cat-file -e "${sha}:${ALLOWLIST_IN_GIT}" 2>/dev/null; then
+        if git show "${sha}:${ALLOWLIST_IN_GIT}" >"$work/allowlist.yaml" 2>/dev/null; then
+            check_allowlist "$work/allowlist.yaml" "$sha:$ALLOWLIST_IN_GIT"
+        else
+            err "$sha:$ALLOWLIST_IN_GIT: kan het bestand niet uit git lezen."
+        fi
+    fi
 }
 
 usage() {
-    echo "Usage: $0 <tenantbestand>... | --commit <sha>" >&2
+    echo "Usage: $0 <tenantbestand>... | --allowlist <lijst> | --commit <sha>" >&2
     exit 2
 }
 
@@ -131,6 +209,13 @@ command -v yq >/dev/null 2>&1 || { err "yq ontbreekt."; exit 1; }
 if [ "$1" = "--commit" ]; then
     [ $# -eq 2 ] || usage
     check_commit "$2"
+elif [ "$1" = "--allowlist" ]; then
+    [ $# -eq 2 ] || usage
+    if [ -r "$2" ]; then
+        check_allowlist "$2" "$2"
+    else
+        err "$2: bestand bestaat niet of is niet leesbaar."
+    fi
 else
     for f in "$@"; do
         if [ ! -r "$f" ]; then

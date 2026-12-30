@@ -376,8 +376,11 @@ De keuzes in deze component, met de reden erbij:
   Besluit van Robert. Deze repo is publiek, en ook een intern adres zegt iets
   over hoe het cluster is opgebouwd. De annotatie staat op het cluster en komt
   via een clusters-generator in de Application. Dat er geen adres uit git
-  komt, hangt aan twee checks in `validate-values.sh`, want zowel het
+  komt, hangt aan twee checks in `check-tenant-params.sh`, want zowel het
   tenantbestand als de lijst zit in het eerste kind van de matrix, dat wint.
+  `validate-values.sh` draait ze op de PR, en de promotie-workflows draaien
+  ze vlak voor elke push naar `release` en `release-accept` op die commit,
+  zodat ook een merge met bypass er niet langs komt.
   `validate_tenant_reserved_top_level_keys` weigert in elk tenantbestand de
   top-level sleutels die in de matrix een param van de cluster-Secret of de
   lijst kunnen overschrijven (zie het punt over top-level sleutels

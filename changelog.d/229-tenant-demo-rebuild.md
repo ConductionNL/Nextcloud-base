@@ -23,7 +23,9 @@ als `demoTenant` (ook `null`, `true` of `false`), zonder `reason`, dubbel, of
 met een andere sleutel dan `demoTenant` en `reason` (ook via een merge key):
 een element wint in de matrix van het tenantbestand en de cluster-Secret, dus
 een `metadata` of `tenant` erin zou een adres uit git halen of de herbouw
-aanzetten zonder het tenantbestand.
+aanzetten zonder het tenantbestand. Die check staat in `check-tenant-params.sh` (`--allowlist`, en bij
+`--commit` op de lijst van die commit), dus ook de promotie-workflows draaien
+hem vlak voor elke push naar `release` en `release-accept`.
 De Job mag alleen schalen en de twee PVC's en de Postgres-pod weghalen, op
 naam, en de PV's lezen: hij weigert als een volume niet op `reclaimPolicy:
 Delete` staat. Egress alleen naar DNS en de API-server (`apiServer.cidrs`,

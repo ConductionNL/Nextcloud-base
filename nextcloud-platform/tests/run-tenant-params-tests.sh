@@ -202,6 +202,27 @@ commit_check "$c_goed"
 check "de oudere goede commit: exit 0" rc_is 0
 finish
 
+start "commit: de lijst van demo-tenants op die commit"
+cp "$BASE" "$G/nextcloud-platform/values/tenants/tenant-b-accept.yaml"
+printf -- '- demoTenant: a-accept\n  reason: publieke demo\n' >"$G/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+c_lijst_goed="$(gcommit lijst-goed)"
+commit_check "$c_lijst_goed"
+check "goede lijst: exit 0" rc_is 0
+printf -- '- demoTenant: a-accept\n  reason: publieke demo\n  tenant: {components: {demoRebuild: {enabled: true}}}\n' \
+    >"$G/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+c_lijst_fout="$(gcommit lijst-fout)"
+commit_check "$c_lijst_fout"
+check "element met tenant: exit 1" rc_is 1
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "melding noemt commit, lijst en sleutel" says "$c_lijst_fout:nextcloud-platform/values/demo-rebuild-tenants.yaml: element 1: sleutel \`tenant\` is niet toegestaan"
+run_check --allowlist "$G/nextcloud-platform/values/demo-rebuild-tenants.yaml"
+check "--allowlist op het bestand: exit 1" rc_is 1
+git -C "$G" rm -q nextcloud-platform/values/demo-rebuild-tenants.yaml
+c_lijst_weg="$(gcommit lijst-weg)"
+commit_check "$c_lijst_weg"
+check "zonder lijst: exit 0" rc_is 0
+finish
+
 # ---------------------------------------------------------------------------
 # Deel 3: de workflows
 # ---------------------------------------------------------------------------

@@ -656,76 +656,27 @@ DEMO_REBUILD_MAX_START_MINUTE=42
 # staat, mag de herbouw niet aanzetten (de ApplicationSet maakt dan ook niets).
 DEMO_REBUILD_ALLOWLIST="${REPO_ROOT}/values/demo-rebuild-tenants.yaml"
 
-# De lijst van demo-tenants zelf. Hij moet leesbare YAML zijn en een lijst van
-# maps met alleen demoTenant en reason; elke demoTenant is een tenantnaam als
-# string (hij komt letterlijk in het globpad van de git-generator), staat er één
-# keer op en heeft een niet-lege reason. Een fout hier telt als fout van de hele run.
+# De lijst van demo-tenants. De check zelf staat in check-tenant-params.sh
+# (--allowlist), dat de promotie-workflows ook draaien; hier tellen we elke
+# melding ervan als fout van de hele run.
 validate_demo_rebuild_allowlist() {
-    local list="$DEMO_REBUILD_ALLOWLIST"
+    local list="$DEMO_REBUILD_ALLOWLIST" out line has_error=0
     [ -f "$list" ] || return 0
-    local kind n i item_type item_keys item_key tenant tenant_type reason_type reason_len names="" has_error=0
-    if ! kind="$(yq eval 'type' "$list" 2>&1)"; then
-        log_error "$list: geen geldige YAML: $kind"
-        return 1
+    if out="$(bash "${SCRIPT_DIR}/check-tenant-params.sh" --allowlist "$list" 2>&1)"; then
+        return 0
     fi
-    if [ "$kind" != "!!seq" ]; then
-        log_error "$list: moet een lijst zijn (\`- demoTenant: <tenant>\` met \`reason\`, of \`[]\`), maar is $kind."
-        return 1
+    while IFS= read -r line; do
+        case "$line" in
+            "ERROR: "*)
+                log_error "${line#ERROR: }"
+                has_error=1
+                ;;
+        esac
+    done <<<"$out"
+    if [ "$has_error" -eq 0 ]; then
+        log_error "$list: check-tenant-params.sh faalde zonder melding: $out"
     fi
-    n="$(yq eval 'length' "$list")"
-    for i in $(seq 0 $((n - 1))); do
-        item_type="$(yq eval ".[$i] | type" "$list")"
-        if [ "$item_type" != "!!map" ]; then
-            log_error "$list: element $((i + 1)) moet een map zijn met demoTenant en reason, maar is $item_type."
-            has_error=1
-            continue
-        fi
-        # Alleen demoTenant en reason. De binnenste matrix is het eerste kind en
-        # wint; elke andere sleutel van een element (`metadata`, `tenant`)
-        # overschrijft het tenantbestand en de cluster-Secret. De sleutels na
-        # explode(.), zodat een merge key naar een anker niets verbergt, en
-        # zonder, zodat een merge key zelf (`<<`) ook geweigerd is: yq laat
-        # bij explode(.) een merge key met een inline map vallen, terwijl een
-        # YAML-parser als die van Argo hem wel samenvoegt.
-        if ! item_keys="$(yq eval "(.[$i] | keys | .[]), (explode(.) | .[$i] | keys | .[])" "$list" 2>/dev/null | sort -u)"; then
-            log_error "$list: element $((i + 1)): kan de sleutels niet lezen."
-            has_error=1
-            continue
-        fi
-        while IFS= read -r item_key; do
-            case "$item_key" in
-                demoTenant | reason | "") ;;
-                *)
-                    log_error "$list: element $((i + 1)): sleutel \`$item_key\` is niet toegestaan, alleen demoTenant en reason. Een andere sleutel overschrijft in de matrix het tenantbestand en de cluster-Secret."
-                    has_error=1
-                    ;;
-            esac
-        done <<<"$item_keys"
-        tenant_type="$(yq eval ".[$i].demoTenant | type" "$list")"
-        # De ruwe waarde voor de melding: `//` zou ook `false` vervangen. Een
-        # ontbrekende sleutel geeft `null`.
-        tenant="$(yq eval ".[$i].demoTenant" "$list")"
-        if [ "$tenant_type" != "!!str" ] || ! [[ "$tenant" =~ ^[a-z][a-z0-9-]*$ ]]; then
-            log_error "$list: element $((i + 1)): demoTenant moet een tenantnaam zijn (kleine letters, cijfers, streepjes), niet: $tenant ($tenant_type)."
-            has_error=1
-        else
-            names+="$tenant"$'\n'
-        fi
-        reason_type="$(yq eval ".[$i].reason | type" "$list")"
-        reason_len=0
-        [ "$reason_type" = "!!str" ] && reason_len="$(yq eval ".[$i].reason | trim | length" "$list")"
-        if [ "$reason_len" -eq 0 ]; then
-            log_error "$list: element $((i + 1)) ($tenant): reason ontbreekt of is leeg. Zet erbij waarom dit een publieke demo zonder echte gegevens is."
-            has_error=1
-        fi
-    done
-    local dup
-    dup="$(printf '%s' "$names" | sort | uniq -d)"
-    if [ -n "$dup" ]; then
-        log_error "$list: demoTenant staat dubbel op de lijst: $(echo "$dup" | tr '\n' ' ')"
-        has_error=1
-    fi
-    return $has_error
+    return 1
 }
 
 # Sleutels onder een pad toetsen aan een allowlist.
