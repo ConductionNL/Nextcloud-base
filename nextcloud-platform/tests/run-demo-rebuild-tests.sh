@@ -549,8 +549,9 @@ check "selfHeal" test "$(yq '.spec.template.spec.syncPolicy.automated.selfHeal' 
 check "prune" test "$(yq '.spec.template.spec.syncPolicy.automated.prune' "$TAS")" = "true"
 finish
 
-start "vloot: geen bestaand tenantbestand gebruikt tenant.components"
-check "geen components" test -z "$(yq -N 'select(.tenant.components != null) | filename' "$REPO_ROOT"/nextcloud-platform/values/tenants/tenant-*.yaml)"
+# Alleen demoRebuild: andere componenten (documentServer) staan wel op tenants.
+start "vloot: geen bestaand tenantbestand gebruikt tenant.components.demoRebuild"
+check "geen demoRebuild" test -z "$(yq -N 'select(.tenant.components.demoRebuild != null) | filename' "$REPO_ROOT"/nextcloud-platform/values/tenants/tenant-*.yaml)"
 finish
 
 # ---------------------------------------------------------------------------

@@ -44,7 +44,7 @@ tussen 02:00 en 02:42, alleen eigen Postgres, geen S3, een opstartbudget van
 minstens een uur); `classify-change.sh` maakt aanzetten tot een
 platformwijziging. Nieuwe suite `tests/run-demo-rebuild-tests.sh` (44 cases)
 en 32 validator-cases. Geen bestaande tenant verandert: geen enkel
-tenantbestand heeft `tenant.components`, en de tenant-ApplicationSet is niet
+tenantbestand heeft `tenant.components.demoRebuild`, en de tenant-ApplicationSet is niet
 aangeraakt. Elke fout van de validator telt één keer: `log_error` telt, er
 staat geen extra `((ERRORS++))` achter (ook niet meer bij de conftest-check).
 Zie `docs/DEMO-REBUILD.md`.
