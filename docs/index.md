@@ -67,6 +67,7 @@ deze lijst compleet blijft.
 | `smoke-checks.sh` | Rendert de Helm-charts per tenant en valideert de manifests |
 | `check-themes.sh` | Handmatige audit: toetst `themeClassname` aan conduction-theme én aan de CSS-bundle van een draaiend frontend-pod (geen CI-check, zie het script voor de reden) |
 | `classify-change.sh` | Classificeert een commit-range als `platform`, `tenant-additive` of `mixed` (gebruikt door de promotie-workflow) |
+| `check-tenant-params.sh` | Weigert in tenantbestanden top-level sleutels, merge keys en eigen tags die in een ApplicationSet-matrix een param van een ander kind kunnen overschrijven. `validate-values.sh` roept hem aan, en de promotie-workflows draaien hem vlak voor elke push naar `release` en `release-accept` op die commit (`--commit`). Tests: `nextcloud-platform/tests/run-tenant-params-tests.sh` |
 | `collect-changelog.sh` | Voegt de per-PR changelog-fragmenten samen tot één sectie |
 | `create-platform-secrets.sh` | Maakt het platform-secret `pgbouncer-credentials` aan |
 | `create-postgres-admin-secret.sh` | Maakt het PostgreSQL-adminsecret dat de provisioning-Job gebruikt om tenant-databases en -users aan te maken |

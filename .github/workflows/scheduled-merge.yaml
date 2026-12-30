@@ -45,6 +45,11 @@
 # tenants niet breken, en de generator volgt `release`, dus zonder promotie zou
 # de tenant helemaal niet verschijnen.
 #
+# Vóór elke push naar `release` of `release-accept` (in promote_to) draait
+# nextcloud-platform/scripts/check-tenant-params.sh op de commit die we
+# promoveren. Weigert die een tenantbestand, dan schuift de ref niet, opent de
+# run een issue en stopt hij; main blijft zoals hij is.
+#
 # Wat expliciet NIET automatisch gebeurt: een revert op main van een wijziging die
 # data heeft gemigreerd. Een image-tag of chart-versie terugzetten draait
 # `occ upgrade` niet terug en zet een oude binary op een nieuw schema. Zulke PR's
@@ -310,8 +315,26 @@ jobs:
 
           # promote_to <ref> <sha> — schuift een release-ref naar de commit.
           # Fast-forward, dus dit kan niets overschrijven wat er niet al in zit.
+          # Vlak voor de push draait check-tenant-params.sh op precies die
+          # commit, dezelfde check als validate-values.sh op de PR. Die op de PR
+          # is te omzeilen (een merge met bypass); deze niet. Faalt hij, dan
+          # schuift deze ref niet, stopt de run met een issue en blijft main
+          # zoals hij is.
           promote_to() {
-            local ref="$1" sha="$2"
+            local ref="$1" sha="$2" params_out
+            if ! params_out="$(bash nextcloud-platform/scripts/check-tenant-params.sh \
+              --commit "${sha}" 2>&1)"; then
+              echo "${params_out}"
+              escalate "Scheduled merge: ${ref} niet gepromoveerd, tenantbestand met verboden params" \
+                "\`check-tenant-params.sh\` weigert een tenantbestand op ${sha}. \`${ref}\` is niet
+          naar die commit verschoven; main is niet aangeraakt en staat op ${sha}. Herstel het
+          bestand op main met een nieuwe PR.
+
+          \`\`\`
+          ${params_out}
+          \`\`\`"
+              exit 1
+            fi
             echo "Promoveren: ${ref} -> ${sha}"
             git push origin "${sha}:refs/heads/${ref}"
           }

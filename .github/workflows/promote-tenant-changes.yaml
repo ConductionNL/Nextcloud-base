@@ -18,6 +18,11 @@
 # De classificatie komt uit nextcloud-platform/scripts/classify-change.sh — hetzelfde
 # script dat de governance-gate gebruikt, zodat "tenant-only" hier en daar hetzelfde
 # betekent.
+#
+# Vlak voor de push naar `release` en `release-accept` draait
+# nextcloud-platform/scripts/check-tenant-params.sh op de gepromoveerde commit.
+# Weigert die een tenantbestand, dan promoveert deze workflow niet en opent hij
+# een issue; main blijft zoals hij is.
 
 name: Promote tenant-only wijzigingen
 
@@ -134,6 +139,30 @@ jobs:
           accept_before="$(git rev-parse origin/release-accept)"
           echo "release ${release_before}, release-accept ${accept_before}"
           echo "promoveren naar ${GITHUB_SHA}"
+
+          # Vlak voor de push: dezelfde check als validate-values.sh, op precies
+          # de commit die we promoveren. De check op de PR is te omzeilen (een
+          # merge met bypass); deze niet. Faalt hij, dan schuift geen ref en
+          # blijft main zoals hij is.
+          if ! params_out="$(bash nextcloud-platform/scripts/check-tenant-params.sh \
+            --commit "${GITHUB_SHA}" 2>&1)"; then
+            echo "${params_out}"
+            gh issue create --repo "$GITHUB_REPOSITORY" \
+              --title "Promotie geweigerd: tenantbestand met verboden params op main" \
+              --body "De tenant-only push naar main (${GITHUB_SHA}) is niet gepromoveerd:
+          \`check-tenant-params.sh\` weigert een tenantbestand op die commit. \`release\`
+          staat nog op ${release_before} en \`release-accept\` op ${accept_before}; main
+          is niet aangeraakt. Herstel het bestand op main met een nieuwe PR.
+
+          \`\`\`
+          ${params_out}
+          \`\`\`
+
+          Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              >/dev/null || echo "::warning::issue aanmaken faalde"
+            exit 1
+          fi
+          echo "${params_out}"
 
           # Beide refs, want de generator volgt `release`: zou alleen
           # release-accept schuiven, dan bestaat de Application van een nieuwe
