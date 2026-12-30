@@ -137,6 +137,12 @@ echo "doc-assertion OK (${script_count} scripts gedekt in de index)"
 nextcloud-platform/tests/run-tests.sh >/dev/null
 echo "validator-tests OK"
 
+# Tests voor check-tenant-params.sh, de check die validate-values.sh en de
+# promotie-workflows delen, plus het stuk shell uit die workflows dat hem
+# aanroept: een geweigerde commit geeft geen push naar een release-ref.
+nextcloud-platform/tests/run-tenant-params-tests.sh >/dev/null
+echo "tenant-params-tests OK"
+
 # Fixture-tests voor de Conduction-apps install-hook in values/common.yaml. Die
 # hook draait in elke tenant-pod; een fout erin merk je pas bij de herstart van
 # de hele vloot. De suite draait hem lokaal met stubs en eist pariteit met de
