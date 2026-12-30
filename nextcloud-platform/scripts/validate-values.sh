@@ -131,57 +131,27 @@ validate_no_disallowed_fields() {
     return $has_error
 }
 
-# Sleutels die een tenantbestand niet op het hoogste niveau mag hebben. Een
-# ApplicationSet die tenantbestanden in een matrix met een andere generator
-# combineert, voegt de params van beide kinderen samen met mergo (WithOverride;
-# geneste maps worden diep samengevoegd). Elke top-level sleutel van het
-# tenantbestand is zo'n param. Heet hij als een param van een
-# clusters-generator (`metadata`, `name`, `nameNormalized`, `server`,
-# `project`, `values`) of van de lijst van demo-tenants (`demoTenant`,
-# `reason`, de padparams `path` en `allowlist`), dan kan hij die overschrijven
-# of aanvullen. Een adres dat in een annotatie op de cluster-Secret hoort, kan
-# dan alsnog uit git komen. Daarom weigeren we die sleutels in elk
-# tenantbestand, ook als geen ApplicationSet ze vandaag leest.
-TENANT_RESERVED_TOP_LEVEL_KEYS=(metadata name nameNormalized server project values demoTenant reason path allowlist)
-
-# De keys komen na explode(.), zodat een merge key (`<<: *anker`) niets kan
-# verbergen, uit elk document en uit elke map in een lijst: de git-generator
-# leest een lijst als een rij param-sets. Ook zonder explode(.), en een merge key
-# zelf (`<<`) op dat niveau is geweigerd: yq laat bij explode(.) een merge key
-# met een inline map (`<<: {metadata: ...}`) vallen, terwijl een YAML-parser als
-# die van Argo hem wel samenvoegt. De niveaus kiezen we op soort (kind), niet op
-# tag: een tag op de root-map (`--- !x`) verandert de tag, maar Argo (go-yaml)
-# leest de map toch. Een tag buiten de kern-tags (`!!map`, `!!str` enzovoort)
-# weigeren we ook, in het hele bestand. Kan yq het bestand niet lezen, dan is
-# niets uitgesloten en weigeren we het.
+# Top-level sleutels, merge keys en eigen tags die in een matrix van een
+# ApplicationSet een param van een ander kind kunnen overschrijven. De check
+# zelf staat in check-tenant-params.sh, dat de promotie-workflows ook draaien;
+# hier tellen we elke melding ervan als fout.
 validate_tenant_reserved_top_level_keys() {
-    local file="$1" keys raw_keys custom_tags key reserved has_error=0
-    local levels='(select(kind == "map"), (select(kind == "seq") | .[] | select(kind == "map"))) | keys | .[]'
-    if ! keys="$(yq eval "explode(.) | $levels" "$file" 2>/dev/null)" \
-        || ! raw_keys="$(yq eval "$levels" "$file" 2>/dev/null)" \
-        || ! custom_tags="$(yq eval '.. | tag | select(test("^!!") | not)' "$file" 2>/dev/null | sort -u)"; then
-        log_error "$file: kan de sleutels niet lezen (yq kan het bestand niet lezen), dus is niet uit te sluiten dat er een gereserveerde top-level sleutel in staat."
-        return 1
+    local file="$1" out line has_error=0
+    if out="$(bash "${SCRIPT_DIR}/check-tenant-params.sh" "$file" 2>&1)"; then
+        return 0
     fi
-    while IFS= read -r key; do
-        if [ -n "$key" ]; then
-            log_error "$file: tag \`$key\` is niet toegestaan, alleen de kern-tags van YAML (\`!!map\`, \`!!str\` enzovoort). yq en Argo lezen een eigen tag niet gelijk, dus kan hij een gereserveerde sleutel verbergen."
-            has_error=1
-        fi
-    done <<<"$custom_tags"
-    while IFS= read -r key; do
-        if [ "$key" = "<<" ]; then
-            log_error "$file: een merge key (\`<<\`) op het hoogste niveau is niet toegestaan. yq en Argo lezen hem niet altijd gelijk, dus kan hij een gereserveerde sleutel verbergen. Zet tenantinstellingen onder \`tenant:\`."
-            has_error=1
-        fi
-        for reserved in "${TENANT_RESERVED_TOP_LEVEL_KEYS[@]}"; do
-            if [ "$key" = "$reserved" ]; then
-                log_error "$file: sleutel \`$key\` op het hoogste niveau is niet toegestaan. Een ApplicationSet voegt het tenantbestand samen met de params van de cluster-Secret en andere generators, en deze sleutel kan die overschrijven (bijvoorbeeld de annotaties met adressen). Zet tenantinstellingen onder \`tenant:\`."
+    while IFS= read -r line; do
+        case "$line" in
+            "ERROR: "*)
+                log_error "${line#ERROR: }"
                 has_error=1
-            fi
-        done
-    done < <(printf '%s\n%s\n' "$keys" "$raw_keys" | sort -u)
-    return $has_error
+                ;;
+        esac
+    done <<<"$out"
+    if [ "$has_error" -eq 0 ]; then
+        log_error "$file: check-tenant-params.sh faalde zonder melding: $out"
+    fi
+    return 1
 }
 
 # Validate tenant name format
