@@ -131,13 +131,14 @@ validate_no_disallowed_fields() {
     return $has_error
 }
 
-# Top-level sleutels, merge keys en eigen tags die in een matrix van een
-# ApplicationSet een param van een ander kind kunnen overschrijven. De check
-# zelf staat in check-tenant-params.sh, dat de promotie-workflows ook draaien;
-# hier tellen we elke melding ervan als fout.
-validate_tenant_reserved_top_level_keys() {
-    local file="$1" out line has_error=0
-    if out="$(bash "${SCRIPT_DIR}/check-tenant-params.sh" "$file" 2>&1)"; then
+# Top-level sleutels, merge keys, tags, submappen en symlinks waarmee een
+# tenantbestand in een matrix van een ApplicationSet een param van een ander
+# kind kan overschrijven. De check zelf staat in check-tenant-params.sh, dat de
+# promotie-workflows ook draaien; hier tellen we elke melding ervan als fout.
+run_tenant_params_check() { # <naam voor de melding> <argumenten van check-tenant-params.sh...>
+    local label="$1" out line has_error=0
+    shift
+    if out="$(bash "${SCRIPT_DIR}/check-tenant-params.sh" "$@" 2>&1)"; then
         return 0
     fi
     while IFS= read -r line; do
@@ -149,9 +150,13 @@ validate_tenant_reserved_top_level_keys() {
         esac
     done <<<"$out"
     if [ "$has_error" -eq 0 ]; then
-        log_error "$file: check-tenant-params.sh faalde zonder melding: $out"
+        log_error "$label: check-tenant-params.sh faalde zonder melding: $out"
     fi
     return 1
+}
+
+validate_tenant_reserved_top_level_keys() {
+    run_tenant_params_check "$1" "$1"
 }
 
 # Validate tenant name format
@@ -931,6 +936,9 @@ main() {
         while IFS= read -r -d '' file; do
             files+=("$file")
         done < <(find "$TENANT_DIR" -name "tenant-*.yaml" -print0 2>/dev/null)
+        # Geen submappen en geen symlinks in de tenantmap, net als bij de
+        # promotie (check-tenant-params.sh --commit).
+        run_tenant_params_check "$TENANT_DIR" --dir "$TENANT_DIR" || true
     fi
     
     if [ ${#files[@]} -eq 0 ]; then

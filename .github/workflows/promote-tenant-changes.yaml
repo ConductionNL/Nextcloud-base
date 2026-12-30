@@ -50,6 +50,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Dezelfde gepinde yq als governance-check.yaml: check-tenant-params.sh
+      # moet bij de promotie hetzelfde lezen als op de PR (explode, kind, tags).
+      - name: yq installeren (gepind)
+        env:
+          YQ_VERSION: v4.44.3
+        run: |
+          set -euo pipefail
+          sudo curl -fsSL -o /usr/local/bin/yq \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
+
       - name: Classificeer de push
         id: classify
         shell: bash
@@ -198,4 +210,5 @@ jobs:
           echo "Classificatie is '${{ steps.classify.outputs.classification }}',"
           echo "geen tenant-only push. Deze wijziging staat nu op main en dus alleen"
           echo "op de canary-tenants. Promotie naar de vloot gaat via de canary-poort"
-          echo "in scheduled-merge.yaml, of met de hand: git push origin main:release"
+          echo "in scheduled-merge.yaml, of met de hand: git push origin main:release,"
+          echo "na bash nextcloud-platform/scripts/check-tenant-params.sh --commit main"

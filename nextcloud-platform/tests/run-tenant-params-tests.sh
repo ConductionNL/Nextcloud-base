@@ -152,6 +152,75 @@ run_check
 check "zonder argumenten: exit 2" rc_is 2
 finish
 
+start "bestanden: tags op sleutels en waarden, alleen een korte lijst mag"
+# go-yaml decodeert een !!binary-sleutel naar de tekst erachter: voor Argo is
+# dit `metadata`, voor yq `bWV0YWRhdGE=`.
+with_base "$WORK/binary.yaml" $'!!binary bWV0YWRhdGE=: {annotations: {nextcloud.platform/apiserver-cidrs: "192.0.2.1/32"}}\n'
+run_check "$WORK/binary.yaml"
+check "binary-sleutel: exit 1" rc_is 1
+# shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+check "binary-sleutel: melding" says 'tag `!!binary` is niet toegestaan'
+for t in omap set timestamp; do
+    case "$t" in
+        omap) v='!!omap [{a: 1}]' ;;
+        set) v='!!set {a}' ;;
+        timestamp) v='!!timestamp 2001-12-14' ;;
+    esac
+    with_base "$WORK/tag-$t.yaml" "x-$t: $v"$'\n'
+    run_check "$WORK/tag-$t.yaml"
+    check "!!$t: exit 1" rc_is 1
+    # shellcheck disable=SC2016 # de backticks staan letterlijk in de melding
+    check "!!$t: melding" says "tag \`!!$t\` is niet toegestaan"
+done
+with_base "$WORK/tag-kern.yaml" $'x-kern: {a: !!str b, c: !!int 1, d: !!float 1.5, e: !!bool true, f: !!null null, g: !!seq [1]}\n'
+run_check "$WORK/tag-kern.yaml"
+check "de kern-tags mogen: exit 0" rc_is 0
+finish
+
+start "bestanden en map: geen symlinks en geen submappen"
+D="$WORK/tenants"
+mkdir -p "$D" "$WORK/elders"
+cp "$BASE" "$D/tenant-a-accept.yaml"
+run_check --dir "$D"
+check "schone map: exit 0" rc_is 0
+{ cat "$BASE"; printf 'metadata:\n  annotations: {}\n'; } >"$WORK/elders/doel.yaml"
+ln -s ../elders/doel.yaml "$D/tenant-link-accept.yaml"
+run_check "$D/tenant-link-accept.yaml"
+check "symlink als bestand: exit 1" rc_is 1
+check "symlink als bestand: melding" says 'een symlink als tenantbestand is niet toegestaan'
+run_check --dir "$D"
+check "symlink in de map: exit 1" rc_is 1
+check "symlink in de map: melding" says 'een symlink in de tenantmap is niet toegestaan'
+rm "$D/tenant-link-accept.yaml"
+mkdir -p "$D/tenant-x"
+cp "$BASE" "$D/tenant-x/values.yaml"
+run_check --dir "$D"
+check "submap: exit 1" rc_is 1
+check "submap: melding" says 'een submap onder de tenantmap is niet toegestaan'
+finish
+
+start "validate-values.sh zonder argumenten: weigert een submap en een symlink in de tenantmap"
+VS="$WORK/vs"
+mkdir -p "$VS"
+cp -r "$REPO_ROOT/nextcloud-platform/scripts" "$REPO_ROOT/nextcloud-platform/policy" "$VS/"
+cp -r "$REPO_ROOT/nextcloud-platform/values" "$VS/"
+rm -rf "$VS/values/tenants" && mkdir -p "$VS/values/tenants"
+cp "$BASE" "$VS/values/tenants/tenant-a-accept.yaml"
+vs_run() { local rc=0; bash "$VS/scripts/validate-values.sh" >"$WORK/out" 2>&1 || rc=$?; sed -i 's/\x1b\[[0-9;]*m//g' "$WORK/out"; echo "$rc" >"$WORK/rc"; }
+vs_run
+check "schoon: exit 0" rc_is 0
+mkdir -p "$VS/values/tenants/tenant-x"
+cp "$BASE" "$VS/values/tenants/tenant-x/values.yaml"
+vs_run
+check "submap: exit 1" rc_is 1
+check "submap: melding" says 'een submap onder de tenantmap is niet toegestaan'
+rm -rf "$VS/values/tenants/tenant-x"
+ln -s ../../../elders/doel.yaml "$VS/values/tenants/tenant-link-accept.yaml"
+vs_run
+check "symlink: exit 1" rc_is 1
+check "symlink: melding" says 'symlink'
+finish
+
 # ---------------------------------------------------------------------------
 # Deel 2: --commit
 # ---------------------------------------------------------------------------
@@ -176,6 +245,38 @@ check "geen tenantbestanden: exit 1" rc_is 1
 check "geen tenantbestanden: melding" says 'geen tenantbestanden onder nextcloud-platform/values/tenants/'
 commit_check 0123456789abcdef0123456789abcdef01234567
 check "onbekende commit: exit 1" rc_is 1
+finish
+
+start "commit: geen submap en geen symlink onder tenants/"
+# Een eigen repo, zodat de andere cases hun staat houden. De legacy glob van
+# Argo leest tenants/tenant-*.yaml ook als tenants/tenant-x/values.yaml; git
+# show geeft van een symlink het pad, Argo leest de inhoud.
+G2="$WORK/repo2"
+mkdir -p "$G2/nextcloud-platform/scripts" "$G2/nextcloud-platform/values/tenants" "$G2/docs"
+cp "$CHECK" "$G2/nextcloud-platform/scripts/"
+cp "$BASE" "$G2/nextcloud-platform/values/tenants/tenant-a-accept.yaml"
+git -C "$G2" init -q
+g2commit() { git -C "$G2" add -A && git -C "$G2" -c user.name=t -c user.email=t@t commit -qm "$1" && git -C "$G2" rev-parse HEAD; }
+g2check() { local rc=0; (cd "$G2" && bash nextcloud-platform/scripts/check-tenant-params.sh --commit "$1") >"$WORK/out" 2>&1 || rc=$?; echo "$rc" >"$WORK/rc"; }
+mkdir -p "$G2/nextcloud-platform/values/tenants/tenant-x"
+{ cat "$BASE"; printf 'metadata:\n  annotations: {}\n'; } >"$G2/nextcloud-platform/values/tenants/tenant-x/values.yaml"
+c_sub="$(g2commit submap)"
+g2check "$c_sub"
+check "submap: exit 1" rc_is 1
+check "submap: melding" says "$c_sub:nextcloud-platform/values/tenants/tenant-x/values.yaml: een submap onder"
+git -C "$G2" rm -rq nextcloud-platform/values/tenants/tenant-x
+{ cat "$BASE"; printf 'metadata:\n  annotations: {}\n'; } >"$G2/docs/x.yaml"
+ln -s ../../../docs/x.yaml "$G2/nextcloud-platform/values/tenants/tenant-link-accept.yaml"
+c_link="$(g2commit symlink)"
+g2check "$c_link"
+check "symlink: exit 1" rc_is 1
+check "symlink: melding" says "$c_link:nextcloud-platform/values/tenants/tenant-link-accept.yaml: geen gewoon bestand (mode 120000"
+git -C "$G2" rm -q nextcloud-platform/values/tenants/tenant-link-accept.yaml
+cp "$BASE" "$G2/nextcloud-platform/values/tenants/tenant-b-accept.yaml"
+chmod +x "$G2/nextcloud-platform/values/tenants/tenant-b-accept.yaml"
+c_exec="$(g2commit uitvoerbaar)"
+g2check "$c_exec"
+check "100755 is een gewoon bestand: exit 0" rc_is 0
 finish
 
 start "commit: leest de commit, niet de werkboom"
@@ -247,7 +348,7 @@ fakes() {
     cat <<'EOF'
 git() { if [ "$1" = push ]; then echo "$*" >>"$LOGS/pushes.log"; else command git "$@"; fi; }
 gh() { echo "gh $*" >>"$LOGS/issues.log"; }
-escalate() { echo "escalate $1" >>"$LOGS/issues.log"; }
+escalate() { printf 'escalate %s\n%s\n' "$1" "$2" >>"$LOGS/issues.log"; }
 EOF
 }
 run_ptc() { # <sha>
@@ -261,7 +362,7 @@ run_ptc() { # <sha>
 run_sm() { # <sha>
     local rc=0
     rm -f "$WORK/pushes.log" "$WORK/issues.log"
-    (cd "$G" && LOGS="$WORK" bash -c "set -euo pipefail; $(fakes); $(cat "$WORK/sm-promote.sh"); promote_to release-accept \"$1\"; promote_to release \"$1\"") \
+    (cd "$G" && LOGS="$WORK" pr=42 bash -c "set -euo pipefail; $(fakes); $(cat "$WORK/sm-promote.sh"); promote_to release-accept \"$1\"; promote_to release \"$1\"") \
         >"$WORK/out" 2>&1 || rc=$?
     echo "$rc" >"$WORK/rc"
 }
@@ -302,10 +403,26 @@ start "workflows: scheduled-merge promoveert een geweigerde commit niet"
 run_sm "$c_fout"
 check "exit 1" rc_is 1
 check "geen push" no_push
-check "wel een issue" issue 'escalate Scheduled merge: release-accept niet gepromoveerd'
+check "wel een issue, met de PR" issue 'escalate Scheduled merge: PR #42 niet gepromoveerd naar release-accept'
+check "het issue zegt dat de PR op main en canary blijft" issue 'hij blijft op main en dus op canary staan'
 run_sm "$c_goed"
 check "goede commit: exit 0" rc_is 0
 check "goede commit: twee pushes" pushes 2
+finish
+
+start "workflows: beide promotiejobs installeren dezelfde gepinde yq als governance-check.yaml, vóór de check"
+GOV_YQ="$(yq '.env.YQ_VERSION' "$REPO_ROOT/.github/workflows/governance-check.yaml")"
+check "governance-check pint yq" test -n "$GOV_YQ" -a "$GOV_YQ" != null
+# yq_step_index <workflow> <job>: index van de installatiestap; check_step_index: van de stap die het script draait
+yq_step_index() { yq ".jobs.$2.steps | to_entries | .[] | select(.value.name == \"yq installeren (gepind)\") | .key" "$1"; }
+check_step_index() { yq ".jobs.$2.steps | to_entries | .[] | select(.value.run // \"\" | test(\"check-tenant-params.sh\")) | .key" "$1" | head -1; }
+for wf in "$PTC promote" "$SM merge-queue"; do
+    read -r file job <<<"$wf"
+    name="$(basename "$file")"
+    check "$name: dezelfde YQ_VERSION" test \
+        "$(yq ".jobs.$job.steps[] | select(.name == \"yq installeren (gepind)\") | .env.YQ_VERSION" "$file")" = "$GOV_YQ"
+    check "$name: installatie vóór de check" test "$(yq_step_index "$file" "$job")" -lt "$(check_step_index "$file" "$job")"
+done
 finish
 
 echo ""
