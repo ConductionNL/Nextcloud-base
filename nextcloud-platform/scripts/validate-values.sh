@@ -617,6 +617,120 @@ validate_frontend_branding() {
     return 0
 }
 
+# Validate the single sign-on provider block: tenant.oidc
+#
+# Eén OIDC-provider per tenant, voor user_oidc. Het install-hookdeel dat dit blok
+# leest is een aparte, door een mens gebouwde wijziging (Nextcloud-base#243); tot
+# die er is leest niets het blok. Zie docs/TENANT-OIDC.md.
+#
+# Het client secret staat NOOIT in dit bestand: alleen een verwijzing naar een
+# Kubernetes Secret in de namespace van de tenant (clientSecretRef.name/.key).
+# Een inline secret wordt geweigerd, ook als het leeg lijkt, omdat de sleutel
+# alleen al uitnodigt om er een waarde in te zetten die dan in git belandt.
+OIDC_KEYS=(
+    "identifier" "discoveryUrl" "clientId" "clientSecretRef" "buttonLabel"
+    "uidClaim"
+)
+OIDC_SECRET_REF_KEYS=("name" "key")
+
+validate_oidc() {
+    local file="$1"
+    local has_error=0
+
+    local present
+    present=$(yq eval '.tenant | has("oidc")' "$file" 2>/dev/null)
+    [ "$present" != "true" ] && return 0
+
+    local kind
+    kind=$(yq eval '.tenant.oidc | type' "$file" 2>/dev/null)
+    if [ "$kind" != "!!map" ]; then
+        log_error "$file: tenant.oidc moet een blok zijn (identifier, discoveryUrl, clientId, clientSecretRef, ...), geen losse waarde."
+        return 1
+    fi
+
+    # Inline secret eerst, met een eigen melding: dat is de fout die we het
+    # meest willen vangen, en hij moet niet verdwijnen achter 'onbekende sleutel'.
+    local inline
+    for inline in clientSecret client_secret secret; do
+        if [ "$(yq eval ".tenant.oidc | has(\"$inline\")" "$file" 2>/dev/null)" = "true" ]; then
+            log_error "$file: tenant.oidc.$inline is een inline secret en is niet toegestaan. Zet het client secret in een Kubernetes Secret en verwijs ernaar met tenant.oidc.clientSecretRef (name, key)."
+            has_error=1
+        fi
+    done
+    local ref_kind
+    ref_kind=$(yq eval '.tenant.oidc.clientSecretRef | type' "$file" 2>/dev/null)
+    if [ "$ref_kind" = "!!str" ]; then
+        log_error "$file: tenant.oidc.clientSecretRef is een tekst; dat lijkt een inline secret. Verwacht een blok met name en key van een Kubernetes Secret."
+        has_error=1
+    fi
+
+    local key
+    while IFS= read -r key; do
+        [ -z "$key" ] && continue
+        case "$key" in clientSecret|client_secret|secret) continue ;; esac
+        local found=0 a
+        for a in "${OIDC_KEYS[@]}"; do
+            [ "$key" = "$a" ] && found=1 && break
+        done
+        if [ $found -eq 0 ]; then
+            log_error "$file: Onbekende sleutel '$key' onder tenant.oidc. Toegestaan: ${OIDC_KEYS[*]}"
+            has_error=1
+        fi
+    done < <(yq eval '.tenant.oidc | keys | .[]' "$file" 2>/dev/null)
+
+    local identifier discovery client_id
+    identifier=$(yq eval '.tenant.oidc.identifier // ""' "$file" 2>/dev/null)
+    discovery=$(yq eval '.tenant.oidc.discoveryUrl // ""' "$file" 2>/dev/null)
+    client_id=$(yq eval '.tenant.oidc.clientId // ""' "$file" 2>/dev/null)
+
+    if [ -z "$identifier" ]; then
+        log_error "$file: tenant.oidc.identifier ontbreekt. Dat is de naam waaronder user_oidc de provider kent (en de knop koppelt)."
+        has_error=1
+    elif ! [[ "$identifier" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || [ ${#identifier} -gt 63 ]; then
+        log_error "$file: Ongeldige tenant.oidc.identifier '$identifier'. Verwacht kleine letters, cijfers en koppeltekens (max 63)."
+        has_error=1
+    fi
+
+    if [ -z "$discovery" ]; then
+        log_error "$file: tenant.oidc.discoveryUrl ontbreekt."
+        has_error=1
+    elif ! [[ "$discovery" =~ ^https://[^/[:space:]]+(/[^[:space:]]*)?$ ]]; then
+        log_error "$file: tenant.oidc.discoveryUrl '$discovery' is geen https-URL. Een discovery-URL over http laat tokens en sleutels onderweg wijzigen."
+        has_error=1
+    fi
+
+    if [ -z "$client_id" ]; then
+        log_error "$file: tenant.oidc.clientId ontbreekt."
+        has_error=1
+    fi
+
+    if [ "$ref_kind" = "!!map" ]; then
+        while IFS= read -r key; do
+            [ -z "$key" ] && continue
+            if [ "$key" != "name" ] && [ "$key" != "key" ]; then
+                log_error "$file: Onbekende sleutel '$key' onder tenant.oidc.clientSecretRef. Toegestaan: ${OIDC_SECRET_REF_KEYS[*]}"
+                has_error=1
+            fi
+        done < <(yq eval '.tenant.oidc.clientSecretRef | keys | .[]' "$file" 2>/dev/null)
+        local ref_name ref_key
+        ref_name=$(yq eval '.tenant.oidc.clientSecretRef.name // ""' "$file" 2>/dev/null)
+        ref_key=$(yq eval '.tenant.oidc.clientSecretRef.key // ""' "$file" 2>/dev/null)
+        if ! [[ "$ref_name" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || [ ${#ref_name} -gt 253 ]; then
+            log_error "$file: tenant.oidc.clientSecretRef.name '$ref_name' is geen geldige naam van een Kubernetes Secret."
+            has_error=1
+        fi
+        if ! [[ "$ref_key" =~ ^[-._a-zA-Z0-9]+$ ]]; then
+            log_error "$file: tenant.oidc.clientSecretRef.key '$ref_key' is geen geldige sleutel in een Kubernetes Secret."
+            has_error=1
+        fi
+    elif [ "$ref_kind" != "!!str" ]; then
+        log_error "$file: tenant.oidc.clientSecretRef ontbreekt. Verwijs naar het Kubernetes Secret met het client secret (name, key)."
+        has_error=1
+    fi
+
+    return $has_error
+}
+
 # Check for potential secrets in file content
 check_for_secrets() {
     local file="$1"
@@ -679,6 +793,7 @@ validate_tenant_file() {
     validate_frontend_image "$file" || ((file_errors++))
     validate_frontend_keys "$file" || ((file_errors++))
     validate_frontend_branding "$file" || ((file_errors++))
+    validate_oidc "$file" || ((file_errors++))
     check_for_secrets "$file" || true  # Warnings only
     
     if [ $file_errors -eq 0 ]; then
