@@ -50,6 +50,8 @@ tenant:
     # heeft. Elke tarball gecontroleerd op de download-URL van de hook.
     # 29 december: openregister, thematiq, shillinq, decidiq, dossiq en pipelinq
     # naar een dev-release van main met de fixes van 28 en 29 december erin.
+    # 1 januari: portaliq, pipelinq, thematiq, launchpad en opencatalogi naar de
+    # dev-release van 1 januari (zoeken, Woo, foto's, aanvraagformulier).
     versions:
       openregister: "2.2.0-dev.20261229133436"
       # opencatalogi 2.1.66-beta kan niet aan naast openregister 2.2.0-beta.5
@@ -57,15 +59,15 @@ tenant:
       # OR geeft saveObject nu een options-object). Deze dev-build werkt ermee,
       # getest op een verse NC 35.0.4 met dezelfde pins. Naar de volgende beta
       # zodra die van main gemaakt is.
-      opencatalogi: "2.2.0-dev.20261222082348"
+      opencatalogi: "2.2.0-dev.20270101185626"
       filinq: "0.2.44-unstable.20261210093840"
-      thematiq: "1.3.0-dev.20261229082038"
-      launchpad: "1.2.0-dev.20261223105838"
+      thematiq: "1.3.0-dev.20270101214725"
+      launchpad: "1.2.0-dev.20270101213938"
       stackiq: "0.3.0-beta.7"
       dossiq: "0.5.0-dev.20261229091229"
-      pipelinq: "0.6.0-dev.20261229144105"
+      pipelinq: "0.6.0-dev.20270101215418"
       shillinq: "0.6.0-dev.20261229082049"
-      portaliq: "0.3.0-dev.20261223174618"
+      portaliq: "0.3.0-dev.20270101214759"
       decidiq: "1.3.0-dev.20261229143234"
       buildiq: "0.7.31-unstable.20261210093251"
       keepiq: "0.4.0-beta.2"
@@ -97,7 +99,7 @@ nextcloud:
             'adopt' => array ('pieter', 'marieke', 'sanne'),
             // OpenRegister installeert de set opnieuw zodra deze regel
             // verandert; ophogen dwingt een nieuwe run af.
-            'run' => 3,
+            'run' => 4,
           ),
         ),
         // Ook in common.yaml, maar hier vastgezet zodat de demo zeker in het
