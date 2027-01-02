@@ -56,6 +56,8 @@ tenant:
     # 2 januari (taal nl voor de cast, naam Gemeente Zuiddrecht, de site herlaadt
     # bij een nieuwe run). thematiq haalt daarmee het demowachtwoord van de
     # inlogpagina; aanvragen lopen via zuiddrecht.nl/demo-toegang (Ruben, 2 januari).
+    # 2 januari, avond: portaliq naar de build met de fotofix bij herladen
+    # (portaliq#6504) en de allowlist voor cloud.conduction.nl (portaliq#6494).
     versions:
       openregister: "2.2.0-dev.20270102160008"
       # opencatalogi 2.1.66-beta kan niet aan naast openregister 2.2.0-beta.5
@@ -71,7 +73,7 @@ tenant:
       dossiq: "0.5.0-dev.20261229091229"
       pipelinq: "0.6.0-dev.20270101215418"
       shillinq: "0.6.0-dev.20261229082049"
-      portaliq: "0.3.0-dev.20270102160325"
+      portaliq: "0.3.0-dev.20270102212503"
       decidiq: "1.3.0-dev.20261229143234"
       buildiq: "0.7.31-unstable.20261210093251"
       keepiq: "0.4.0-beta.2"
@@ -103,7 +105,7 @@ nextcloud:
             'adopt' => array ('pieter', 'marieke', 'sanne'),
             // OpenRegister installeert de set opnieuw zodra deze regel
             // verandert; ophogen dwingt een nieuwe run af.
-            'run' => 5,
+            'run' => 6,
           ),
         ),
         // Ook in common.yaml, maar hier vastgezet zodat de demo zeker in het
