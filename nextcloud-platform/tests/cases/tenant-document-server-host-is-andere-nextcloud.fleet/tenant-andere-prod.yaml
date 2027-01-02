@@ -1,0 +1,10 @@
+---
+# Vloot voor de case tenant-document-server-host-is-andere-nextcloud: een
+# andere tenant waarvan de Nextcloud-host de gekozen office-host is.
+tenant:
+  name: andere-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+image:
+  tag: "35.0.3-fpm"

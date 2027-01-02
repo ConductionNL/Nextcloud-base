@@ -45,6 +45,11 @@
 # tenants niet breken, en de generator volgt `release`, dus zonder promotie zou
 # de tenant helemaal niet verschijnen.
 #
+# Vóór elke push naar `release` of `release-accept` (in promote_to) draait
+# nextcloud-platform/scripts/check-tenant-params.sh op de commit die we
+# promoveren. Weigert die een tenantbestand, dan schuift de ref niet, opent de
+# run een issue en stopt hij; main blijft zoals hij is.
+#
 # Wat expliciet NIET automatisch gebeurt: een revert op main van een wijziging die
 # data heeft gemigreerd. Een image-tag of chart-versie terugzetten draait
 # `occ upgrade` niet terug en zet een oude binary op een nieuw schema. Zulke PR's
@@ -108,6 +113,18 @@ jobs:
         with:
           # Volledige historie: nodig om te reverten en om `release` te verzetten.
           fetch-depth: 0
+
+      # Dezelfde gepinde yq als governance-check.yaml: check-tenant-params.sh
+      # moet bij de promotie hetzelfde lezen als op de PR (explode, kind, tags).
+      - name: yq installeren (gepind)
+        env:
+          YQ_VERSION: v4.44.3
+        run: |
+          set -euo pipefail
+          sudo curl -fsSL -o /usr/local/bin/yq \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
 
       - name: Controleer tijdvenster (Europe/Amsterdam)
         id: window
@@ -310,8 +327,27 @@ jobs:
 
           # promote_to <ref> <sha> — schuift een release-ref naar de commit.
           # Fast-forward, dus dit kan niets overschrijven wat er niet al in zit.
+          # Vlak voor de push draait check-tenant-params.sh op precies die
+          # commit, dezelfde check als validate-values.sh op de PR. Die op de PR
+          # is te omzeilen (een merge met bypass); deze niet. Faalt hij, dan
+          # schuift deze ref niet en stopt de run met een issue. De merge van
+          # deze PR op main draait hij niet terug.
           promote_to() {
-            local ref="$1" sha="$2"
+            local ref="$1" sha="$2" params_out
+            if ! params_out="$(bash nextcloud-platform/scripts/check-tenant-params.sh \
+              --commit "${sha}" 2>&1)"; then
+              echo "${params_out}"
+              escalate "Scheduled merge: PR #${pr} niet gepromoveerd naar ${ref}, tenantbestand met verboden params" \
+                "\`check-tenant-params.sh\` weigert een tenantbestand op ${sha}. PR #${pr} is
+          in deze run al gemerged: hij blijft op main en dus op canary staan, deze run draait
+          hem niet terug. \`${ref}\` is niet naar ${sha} verschoven. Herstel het bestand op
+          main met een nieuwe PR.
+
+          \`\`\`
+          ${params_out}
+          \`\`\`"
+              exit 1
+            fi
             echo "Promoveren: ${ref} -> ${sha}"
             git push origin "${sha}:refs/heads/${ref}"
           }

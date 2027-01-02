@@ -1,0 +1,34 @@
+---
+# officeeu-prod: demo-werkplek voor office.eu op officeeu.commonground.nu.
+# Bestanden plus Nextcloud Office (Collabora Online) op de gedeelde demo-server
+# (mode: shared, zie docs/DOCUMENT-SERVER.md). Files is een kern-app en staat
+# altijd aan; hij hoort niet in apps.enabled (de install-hook zou hem proberen
+# te installeren).
+image:
+  # Nextcloud 35, dezelfde gepinde image als tenant-live-prod. richdocuments
+  # heeft daarvoor 12.0.4 in de app store.
+  tag: "35.0.4-fpm@sha256:fdde04203ecba97ea23fd1bd09a1f4630a921ce4628d839a37de75d93dc59300"
+tenant:
+  name: officeeu-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  secrets:
+    managed: true
+  frontend:
+    enabled: false
+  apps:
+    enabled:
+      - richdocuments
+      - thematiq
+    versions:
+      # 1.3.0-beta.14 ondersteunt Nextcloud 32 t/m 35 en bevat de token-set
+      # officeeu. richdocuments staat hier bewust niet: een pin in versions
+      # haalt een release van ConductionNL/richdocuments, en die bestaat niet
+      # (validate-values.sh weigert hem). Hij komt ongepind uit de app store:
+      # de nieuwste release voor Nextcloud 35, op 2026-12-28 12.0.4.
+      thematiq: "1.3.0-beta.14"
+  components:
+    documentServer:
+      enabled: true
+      mode: shared

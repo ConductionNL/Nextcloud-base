@@ -1,0 +1,17 @@
+---
+tenant:
+  name: officeeu-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  apps:
+    enabled:
+      - richdocuments
+    versions:
+      richdocuments: "12.0.4"
+  components:
+    documentServer:
+      enabled: true
+      mode: shared
+image:
+  tag: "35.0.3-fpm"

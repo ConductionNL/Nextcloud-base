@@ -36,7 +36,9 @@ deployt dus wél.
 > `canary-overrides.yaml` en staat op geen enkele tenant.) Een merge naar main raakt dus
 > alleen canary. `release` schuift vooruit als canary gezond blijkt — automatisch
 > via `.github/workflows/scheduled-merge.yaml`, of met de hand met
-> `git push origin main:release`. De git-generator volgt óók `release`, zodat een
+> `git push origin main:release`, na
+> `bash nextcloud-platform/scripts/check-tenant-params.sh --commit main` (de
+> workflows draaien die check ook). De git-generator volgt óók `release`, zodat een
 > Application en de values waaruit hij rendert altijd van dezelfde commit komen.
 > Vloot-rollback is daarmee het terugzetten van één pointer in plaats van een
 > revert. Gemeten op 2026-08-03: 234 Argo-app-sources wijzen naar

@@ -1,0 +1,14 @@
+---
+tenant:
+  name: canary-accept
+  environment: accept
+  wave: "0"
+  dbType: postgres
+  apps:
+    enabled:
+      - opencatalogi
+      - openconnector
+      - openregister
+# go-yaml (Argo) decodeert een !!binary-sleutel naar de tekst erachter: dit is
+# voor Argo `metadata`, voor yq `bWV0YWRhdGE=`.
+!!binary bWV0YWRhdGE=: {annotations: {nextcloud.platform/apiserver-cidrs: "192.0.2.1/32"}}

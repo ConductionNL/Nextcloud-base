@@ -37,6 +37,8 @@ hoofdstuk dat je nodig hebt.
   **niet** automatisch opgeruimd — `preserveResourcesOnDeletion: true`)
 - `CONFIG-CHANGES.md` - Nextcloud-config wijzigen via GitOps (env-var vs config.php)
 - `CHECKS-AND-BALANCES.md` - PR-classificatie, labels, checks en gates
+- `DOCUMENT-SERVER.md` - Nextcloud Office (Collabora Online) per tenant:
+  `tenant.components.documentServer`
 
 ## Hoofdstuk 3 - Canary ring en rollouts
 
@@ -64,6 +66,7 @@ deze lijst compleet blijft.
 | `smoke-checks.sh` | Rendert de Helm-charts per tenant en valideert de manifests |
 | `check-themes.sh` | Handmatige audit: toetst `themeClassname` aan conduction-theme én aan de CSS-bundle van een draaiend frontend-pod (geen CI-check, zie het script voor de reden) |
 | `classify-change.sh` | Classificeert een commit-range als `platform`, `tenant-additive` of `mixed` (gebruikt door de promotie-workflow) |
+| `check-tenant-params.sh` | Weigert in tenantbestanden top-level sleutels, merge keys en eigen tags die in een ApplicationSet-matrix een param van een ander kind kunnen overschrijven. `validate-values.sh` roept hem aan, en de promotie-workflows draaien hem vlak voor elke push naar `release` en `release-accept` op die commit (`--commit`). Tests: `nextcloud-platform/tests/run-tenant-params-tests.sh` |
 | `collect-changelog.sh` | Voegt de per-PR changelog-fragmenten samen tot één sectie |
 | `create-platform-secrets.sh` | Maakt het platform-secret `pgbouncer-credentials` aan |
 | `create-postgres-admin-secret.sh` | Maakt het PostgreSQL-adminsecret dat de provisioning-Job gebruikt om tenant-databases en -users aan te maken |
@@ -93,6 +96,14 @@ install-hook uit `values/common.yaml` lokaal, met stubs voor `occ`, `curl` en
 generieke pins, checksum, mapnaam, links in de tarball, info.xml-id, falen dat
 de vorige versie laat staan of terugzet, en een afgebroken wissel.
 `scripts/verify.sh` draait ook deze suite mee.
+
+Een case kan een map `tests/cases/<naam>.fleet/` met andere tenantbestanden
+meekrijgen, voor checks over tenants heen (bv. botsende hosts); zonder die map
+is de vloot van de case leeg, zodat geen case van een echte tenant afhangt.
+
+`nextcloud-platform/tests/manual/measure-collabora.sh` herhaalt met Docker de
+metingen aan Collabora uit `docs/DOCUMENT-SERVER.md` ("Gemeten"). Met de hand,
+na een nieuwe image-tag; niet in CI.
 
 ## Conventies (gelden overal)
 

@@ -11,7 +11,13 @@
 #                  ondubbelzinnig aan het geteste veld toe te schrijven is.
 #   <naam>.expect  óf de regel `PASS`, óf één of meer deelstrings die in de
 #                  foutuitvoer moeten voorkomen (één per regel, allemaal
-#                  vereist).
+#                  vereist). Regels na `PASS` zijn deelstrings die in de
+#                  uitvoer moeten staan terwijl de validatie slaagt, zoals een
+#                  waarschuwing.
+#   <naam>.fleet/  optioneel: de andere tenantbestanden waartegen de validator
+#                  deze case vergelijkt (VALIDATE_TENANT_DIR), bv. voor botsende
+#                  hosts. Zonder die map is de vloot leeg: geen case hangt af
+#                  van de echte tenantbestanden in values/tenants.
 #
 # Waarom deelstrings en geen exacte uitvoer: de foutmeldingen bevatten paden en
 # allowlists die legitiem meebewegen. Vastpinnen op de exacte tekst maakt de
@@ -44,6 +50,10 @@ readonly NC='\033[0m'
 PASSED=0
 FAILED=0
 
+EMPTY_FLEET="$(mktemp -d)"
+readonly EMPTY_FLEET
+trap 'rm -rf "$EMPTY_FLEET"' EXIT
+
 log_pass() { printf "${GREEN}PASS${NC} %s\n" "$1"; }
 log_fail() { printf "${RED}FAIL${NC} %s\n" "$1" >&2; }
 
@@ -62,7 +72,9 @@ run_case() {
 
     # validate-values.sh geeft non-zero bij fouten; dat is hier data, geen crash.
     set +e
-    output="$(bash "$VALIDATOR" "$yaml" 2>&1)"
+    local fleet="${CASES_DIR}/${name}.fleet"
+    [[ -d "$fleet" ]] || fleet="$EMPTY_FLEET"
+    output="$(VALIDATE_TENANT_DIR="$fleet" bash "$VALIDATOR" "$yaml" 2>&1)"
     rc=$?
     set -e
     # ANSI-kleuren eruit, anders matchen de deelstrings niet
@@ -71,9 +83,20 @@ run_case() {
     [[ -n "${VERBOSE:-}" ]] && printf -- '--- %s (rc=%s)\n%s\n' "$name" "$rc" "$output"
 
     if [[ "$(head -1 "$expect")" == "PASS" ]]; then
-        if [[ $rc -eq 0 ]]; then
+        # Regels na PASS: deelstrings (bv. een waarschuwing) die in de uitvoer
+        # moeten staan, terwijl de validatie slaagt.
+        local warn_missing=() warn
+        while IFS= read -r warn; do
+            [[ -z "$warn" ]] && continue
+            grep -qF -- "$warn" <<<"$output" || warn_missing+=("$warn")
+        done < <(tail -n +2 "$expect")
+        if [[ $rc -eq 0 ]] && [[ ${#warn_missing[@]} -eq 0 ]]; then
             log_pass "$name"
             PASSED=$((PASSED + 1))
+        elif [[ $rc -eq 0 ]]; then
+            log_fail "$name — geldig, maar de uitvoer mist:"
+            printf '    %s\n' "${warn_missing[@]}" >&2
+            FAILED=$((FAILED + 1))
         else
             log_fail "$name — verwachtte geldig, kreeg fouten:"
             printf '%s\n' "$output" | grep -E '^ERROR' >&2 || true

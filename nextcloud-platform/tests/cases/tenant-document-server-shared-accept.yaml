@@ -1,0 +1,15 @@
+---
+tenant:
+  name: officeeu-accept
+  environment: accept
+  wave: "1"
+  dbType: postgres
+  apps:
+    enabled:
+      - richdocuments
+  components:
+    documentServer:
+      enabled: true
+      mode: shared
+image:
+  tag: "35.0.3-fpm"

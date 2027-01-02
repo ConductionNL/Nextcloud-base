@@ -137,11 +137,37 @@ echo "doc-assertion OK (${script_count} scripts gedekt in de index)"
 nextcloud-platform/tests/run-tests.sh >/dev/null
 echo "validator-tests OK"
 
+# Tests voor check-tenant-params.sh, de check die validate-values.sh en de
+# promotie-workflows delen, plus het stuk shell uit die workflows dat hem
+# aanroept: een geweigerde commit geeft geen push naar een release-ref.
+nextcloud-platform/tests/run-tenant-params-tests.sh >/dev/null
+echo "tenant-params-tests OK"
+
 # Fixture-tests voor de Conduction-apps install-hook in values/common.yaml. Die
 # hook draait in elke tenant-pod; een fout erin merk je pas bij de herstart van
 # de hele vloot. De suite draait hem lokaal met stubs en eist pariteit met de
 # oude hook voor tenants die alleen de drie oude pins gebruiken.
 nextcloud-platform/tests/run-hook-tests.sh >/dev/null
 echo "hook-tests OK"
+
+# Tests voor Nextcloud Office (tenant.components.documentServer): de chart
+# charts/tenant-document-server en de twee values-blokken die de sleutel lezen,
+# gerenderd met Helm. Draait niets tegen een cluster.
+#
+# De vergelijking "tenants zonder de sleutel renderen byte-gelijk aan main"
+# (DOCSERVER_PARITY=1) is een eenmalige meting voor de PR die documentServer
+# invoert. Daarom draait hij alleen vanzelf zolang origin/main de chart nog
+# niet heeft (in CI is origin/main er door fetch-depth 0). Na die merge slaat
+# verify.sh hem over, zodat een latere PR die het values-blok van
+# nextcloud-tenants voor alle tenants verandert er niet op faalt. Met de hand:
+#   DOCSERVER_PARITY=1 BASE_REF=origin/main nextcloud-platform/tests/run-document-server-tests.sh
+if git rev-parse --verify -q origin/main >/dev/null \
+    && ! git cat-file -e origin/main:charts/tenant-document-server/Chart.yaml 2>/dev/null; then
+    DOCSERVER_PARITY=1 BASE_REF=origin/main nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
+    echo "document-server-tests OK (met byte-gelijk aan origin/main: de chart staat nog niet op main)"
+else
+    DOCSERVER_PARITY=0 nextcloud-platform/tests/run-document-server-tests.sh >/dev/null
+    echo "document-server-tests OK"
+fi
 
 echo "verify: OK"
