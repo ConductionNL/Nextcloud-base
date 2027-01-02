@@ -1,0 +1,62 @@
+{{- if and .Values.documentServer.enabled .Values.documentServer.tenantConfig }}
+{{- include "document-server.guard" . }}
+{{- include "document-server.allowlistGuard" . }}
+# Zet het WOPI-pad van de Nextcloud in deze namespace dicht op de publieke
+# host. Collabora roept Nextcloud alleen via het interne adres aan
+# (wopi_callback_url, http://nextcloud.<namespace>.svc.cluster.local:8080), dus
+# van buitenaf hoeft niemand bij /apps/richdocuments/wopi/. Daarmee hoeft
+# wopi_allowlist alleen verkeer binnen het cluster te scheiden, en telt een
+# X-Forwarded-For van buiten niet mee.
+#
+# ingress-nginx voegt Ingresses voor dezelfde host samen en kiest het langste
+# passende pad, dus deze paden gaan voor op / van de Nextcloud-Ingress. De
+# backend is een Service zonder pods: ingress-nginx antwoordt 503 en het
+# verzoek bereikt Nextcloud niet. Dat hangt van ingress-nginx af: Traefik
+# slaat een backend zonder endpoints over zonder allowEmptyServices: true, en
+# dan valt het pad door naar Nextcloud. De klasse moet die van de
+# Nextcloud-Ingress zijn (de ApplicationSet en de suite zorgen daarvoor), en
+# de guard in _helpers.tpl weigert alles behalve nginx (docs/DOCUMENT-SERVER.md). Geen snippet-annotaties nodig. Geen tls-blok:
+# het certificaat van de host komt van de Nextcloud-Ingress.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: richdocuments-wopi-deny
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.documentServer.ingress.className }}
+  rules:
+    - host: {{ .Values.documentServer.nextcloudHost | quote }}
+      http:
+        paths:
+          - path: /apps/richdocuments/wopi
+            pathType: Prefix
+            backend:
+              service:
+                name: richdocuments-wopi-deny
+                port:
+                  number: 80
+          - path: /index.php/apps/richdocuments/wopi
+            pathType: Prefix
+            backend:
+              service:
+                name: richdocuments-wopi-deny
+                port:
+                  number: 80
+---
+# Bewust zonder selector en zonder Endpoints: niets ontvangt dit verkeer.
+apiVersion: v1
+kind: Service
+metadata:
+  name: richdocuments-wopi-deny
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "document-server.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      protocol: TCP
+{{- end }}

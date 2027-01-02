@@ -1,0 +1,15 @@
+---
+tenant:
+  name: canary-accept
+  environment: accept
+  wave: "0"
+  dbType: postgres
+  apps:
+    enabled:
+      - opencatalogi
+      - openconnector
+      - openregister
+# yamllint keurt dit goed, maar explode(.) faalt: een merge key mag alleen
+# naar een map wijzen. De check op gereserveerde sleutels moet dan weigeren.
+x-anker: &a tekst
+<<: *a

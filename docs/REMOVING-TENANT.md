@@ -26,6 +26,11 @@ dezelfde namespace (`$TENANT`):
 | `nc-$TENANT` | `nextcloud-tenants` | Nextcloud-base | `release` |
 | `$TENANT-reactfront` | `react-tenants` | React-base | `HEAD` (main) |
 
+Heeft de tenant `tenant.components.demoRebuild` aan, dan is er een derde:
+`nc-$TENANT-demo-rebuild` (ApplicationSet `nextcloud-tenant-demo-rebuild`).
+Die heeft `preserveResourcesOnDeletion: false` en neemt zijn CronJob mee als
+het tenantbestand verdwijnt; zie `DEMO-REBUILD.md`.
+
 Beide zetten `preserveResourcesOnDeletion: true`. Die vlag bewaart de
 **resources**; de **Application zelf wordt wél verwijderd** door de
 appset-controller zodra het tenantbestand uit de generator valt. Na stap 4 zijn

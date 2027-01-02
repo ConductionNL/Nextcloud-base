@@ -1,0 +1,12 @@
+---
+tenant:
+  name: zeewolde-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  apps:
+    enabled:
+      - openregister
+  components:
+    demoRebuild:
+      enabled: false

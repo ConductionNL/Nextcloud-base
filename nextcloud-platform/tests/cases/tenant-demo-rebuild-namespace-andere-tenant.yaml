@@ -1,0 +1,16 @@
+---
+tenant:
+  name: zuiddrecht-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  namespace: zeewolde-prod
+  apps:
+    enabled:
+      - openregister
+  components:
+    demoRebuild:
+      enabled: true
+      confirmWipe: zuiddrecht-prod
+startupProbe:
+  failureThreshold: 360

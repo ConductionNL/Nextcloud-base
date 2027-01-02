@@ -1,0 +1,1 @@
+de startupProbe geeft 1830s (30 + 10 x 180). Zet startupProbe.failureThreshold op minstens 357

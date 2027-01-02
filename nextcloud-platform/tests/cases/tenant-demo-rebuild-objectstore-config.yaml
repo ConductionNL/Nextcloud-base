@@ -1,0 +1,20 @@
+---
+tenant:
+  name: zuiddrecht-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  apps:
+    enabled:
+      - openregister
+  components:
+    demoRebuild:
+      enabled: true
+      confirmWipe: zuiddrecht-prod
+startupProbe:
+  failureThreshold: 360
+nextcloud:
+  configs:
+    s3.config.php: |
+      <?php
+      $CONFIG = array ('objectstore' => array ('class' => 'x'));

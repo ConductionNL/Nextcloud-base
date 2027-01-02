@@ -1,0 +1,8 @@
+apiVersion: v2
+name: tenant-demo-rebuild
+description: >-
+  Nachtelijke herbouw van een demo-tenant uit git. Wist de volumes van
+  Nextcloud en Postgres; Argo en de StatefulSet brengen de tenant terug als
+  verse installatie. Rendert alleen met tenant.components.demoRebuild aan.
+type: application
+version: 1.0.0

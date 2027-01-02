@@ -51,6 +51,11 @@ namespace, de prefix en de database niet.
 
 Reset een tenant naar een schone staat **zonder** de configuratie te verwijderen.
 
+Voor een demo-tenant die dit elke nacht moet: zie `DEMO-REBUILD.md`
+(`tenant.components.demoRebuild`). Die herbouw zet eerst de PVC's op
+verwijderen en schaalt dan pas, omdat een sync van Argo de replica's anders
+terugzet voordat de volumes weg zijn.
+
 ### Alleen PVCs resetten (snelste methode)
 
 ```bash

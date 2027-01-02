@@ -155,6 +155,10 @@ spec:
         - p, proj:nextcloud-platform:tenant-operator, applications, get, nextcloud-platform/*, allow
         - p, proj:nextcloud-platform:tenant-operator, applications, sync, nextcloud-platform/*, allow
         - p, proj:nextcloud-platform:tenant-operator, applications, action/*, nextcloud-platform/*, allow
+        # De herbouw-CronJob (charts/tenant-demo-rebuild) wist de tenant; hem
+        # met de hand afvuren is aan platform-admin. Argo CD biedt create-job
+        # aan op elke CronJob; deny wint van de allow hierboven.
+        - p, proj:nextcloud-platform:tenant-operator, applications, action/batch/CronJob/*, nextcloud-platform/*-demo-rebuild, deny
       groups:
         - tenant-operators
 
