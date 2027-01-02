@@ -104,6 +104,13 @@ spec:
               {{- end -}}
               {{- $appapiEnabled := default false .tenant.features.appapi -}}
               {{- $phpMemoryLimit := default "2048M" .tenant.phpMemoryLimit -}}
+              {{- /* Nextcloud Office (tenant.components.documentServer); de server zelf komt uit nextcloud-tenant-document-server. */ -}}
+              {{- $ns := default .tenant.name .tenant.namespace -}}
+              {{- $dsOn := eq (toString .tenant.components.documentServer.enabled) "true" -}}
+              {{- $dsShared := eq (toString .tenant.components.documentServer.mode) "shared" -}}
+              {{- /* mode shared: de gedeelde demo-server uit argo/apps/demo-office.yaml. */ -}}
+              {{- $dsHost := ternary "office.demo.commonground.nu" (default (printf "office.%s" $host) .tenant.components.documentServer.host) $dsShared -}}
+              {{- $dsInternal := printf "http://collabora.%s.svc.cluster.local:9980" (ternary "platform-demo" $ns $dsShared) -}}
               fullnameOverride: "nextcloud"
               commonLabels:
                 nextcloud.platform/tenant: "{{ .tenant.name }}"
@@ -113,6 +120,14 @@ spec:
                 host: "{{ $host }}"
                 trustedDomains:
                   - "{{ $host }}"
+                  {{- if $dsOn }}
+                  # Collabora belt Nextcloud terug via de interne Service
+                  # (wopi_callback_url). De chart schrijft trusted domains
+                  # alleen bij de eerste installatie; voor een bestaande
+                  # tenant voegt de conduction-apps-hook hem toe (en haalt hem
+                  # weg als Office uitgaat).
+                  - "nextcloud.{{ $ns }}.svc.cluster.local"
+                  {{- end }}
                 extraEnv:
                   - name: PHP_MEMORY_LIMIT
                     value: "{{ $phpMemoryLimit }}"
@@ -129,6 +144,29 @@ spec:
                   # vars above stay for backward compatibility and win.
                   - name: CONDUCTION_APP_VERSIONS
                     value: "{{ join " " $pins }}"
+                  {{- end }}
+                  {{- if $dsOn }}
+                  # Nextcloud Office: de conduction-apps-hook zet deze waarden
+                  # met occ in de app-config van richdocuments. De allowlist
+                  # komt uit de ConfigMap richdocuments-wopi
+                  # (nextcloud-tenant-document-server, uit de annotatie
+                  # nextcloud.platform/pod-cidrs op de cluster-Secret).
+                  # optional, zodat Nextcloud ook zonder die ConfigMap start;
+                  # de hook zet dan niets en logt een ERROR. Env wordt bij de
+                  # start gelezen: na de eerste sync van de ConfigMap en na
+                  # een wijziging is een herstart nodig.
+                  - name: RICHDOCUMENTS_WOPI_URL
+                    value: {{ $dsInternal | toJson }}
+                  - name: RICHDOCUMENTS_PUBLIC_WOPI_URL
+                    value: {{ printf "https://%s" $dsHost | toJson }}
+                  - name: RICHDOCUMENTS_WOPI_CALLBACK_URL
+                    value: {{ printf "http://nextcloud.%s.svc.cluster.local:8080" $ns | toJson }}
+                  - name: RICHDOCUMENTS_WOPI_ALLOWLIST
+                    valueFrom:
+                      configMapKeyRef:
+                        name: richdocuments-wopi
+                        key: wopi_allowlist
+                        optional: true
                   {{- end }}
                   - name: APPAPI_ENABLED
                     value: '{{ ternary "true" "false" $appapiEnabled }}'

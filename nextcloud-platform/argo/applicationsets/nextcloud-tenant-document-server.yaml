@@ -1,0 +1,166 @@
+---
+# Collabora Online (Nextcloud Office) per tenant, als APARTE Application naast
+# `nc-<tenant>`. Zie docs/DOCUMENT-SERVER.md.
+#
+# Wat het levert bij mode: dedicated: een Deployment met Collabora, een
+# Service, een Ingress op office.<tenant-host>, de ConfigMap
+# richdocuments-wopi (wopi_allowlist voor Nextcloud) en de Ingress die het
+# publieke WOPI-pad van de Nextcloud dichtzet. Bij mode: shared alleen die
+# ConfigMap en die Ingress; de server is de gedeelde demo-server
+# (argo/apps/demo-office.yaml).
+#
+# De allowlist komt uit de annotatie nextcloud.platform/pod-cidrs op Argo's
+# cluster-Secret voor in-cluster (label nextcloud.platform/document-server:
+# "true"), via de clusters-generator in de matrix hieronder. Er staat dus
+# geen clusteradres in deze repo. Zonder dat label levert de matrix niets op
+# (geen Application); zonder of met een lege annotatie, ook als de Secret
+# helemaal geen annotaties heeft, wordt de lijst [] en weigert de chart te
+# renderen. Zie docs/DOCUMENT-SERVER.md, "De allowlist".
+# De Nextcloud-kant (app richdocuments, de URL's als env voor de hook, het
+# interne trusted domain) zet `nextcloud-tenants` op basis van dezelfde sleutel
+# in het tenantbestand.
+#
+# Waarom een eigen ApplicationSet en geen vierde source in `nextcloud-tenants`:
+# dezelfde afweging als bij `nextcloud-tenant-routes`. Een source erbij
+# verandert de spec van álle tenant-Applications en laat ze hersyncen, voor een
+# component die op een handvol tenants draait. De post-selector matcht alleen
+# een tenant met `components.documentServer.enabled: true`; een ontbrekende key
+# matcht `In` niet.
+#
+# Uitzetten: `enabled: false`. Door `preserveResourcesOnDeletion: true` (zoals
+# de andere ApplicationSets) blijven de Deployment, de Services, de Ingresses
+# en de ConfigMap dan staan; docs/DOCUMENT-SERVER.md, "Uitzetten", beschrijft
+# wat de hook zelf opruimt en wat een mens doet.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: nextcloud-tenant-document-server
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=default"]
+
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+
+  generators:
+    - matrix:
+        generators:
+          - clusters:
+              selector:
+                matchLabels:
+                  nextcloud.platform/document-server: "true"
+          - git:
+              repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+              revision: release
+              files:
+                - path: "nextcloud-platform/values/tenants/tenant-*.yaml"
+
+            selector:
+              matchExpressions:
+                - key: tenant.components.documentServer.enabled
+                  operator: In
+                  values:
+                    - "true"
+
+  template:
+    metadata:
+      name: "nc-{{ .tenant.name }}-document-server"
+      namespace: argocd
+      labels:
+        app.kubernetes.io/part-of: nextcloud-platform
+        nextcloud.platform/tenant: "{{ .tenant.name }}"
+        nextcloud.platform/environment: "{{ .tenant.environment }}"
+      annotations:
+        argocd.argoproj.io/sync-wave: "{{ default \"1\" .tenant.wave }}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: nextcloud-platform
+
+      source:
+        repoURL: "https://github.com/ConductionNL/Nextcloud-base.git"
+        targetRevision: '{{ if eq (toString .tenant.wave) "0" }}HEAD{{ else if eq .tenant.environment "accept" }}release-accept{{ else }}release{{ end }}'
+        path: charts/tenant-document-server
+        helm:
+          releaseName: "nextcloud-document-server"
+          # De host-afleiding is dezelfde als in nextcloud-tenants; wijzigt die,
+          # dan moet deze mee. De office-host moet ook gelijk zijn aan die in
+          # het values-blok van nextcloud-tenants (DocumentServerUrl);
+          # nextcloud-platform/tests/run-document-server-tests.sh toetst dat.
+          values: |
+            {{- $name := .tenant.name -}}
+            {{- $suffix := regexFind "(accept|test|prod)$" $name -}}
+            {{- $org := regexReplaceAll "-(accept|test|prod)$" $name "" -}}
+            {{- $omgeving := default .tenant.environment $suffix -}}
+            {{- $computedHost := "" -}}
+            {{- if eq $omgeving "prod" -}}
+            {{- $computedHost = printf "%s.commonground.nu" $org -}}
+            {{- else -}}
+            {{- $computedHost = printf "%s.%s.commonground.nu" $org $omgeving -}}
+            {{- end -}}
+            {{- $host := default $computedHost .tenant.hostname -}}
+            {{- $ns := default .tenant.name .tenant.namespace -}}
+            {{- $ds := .tenant.components.documentServer -}}
+            {{- $dsHost := default (printf "office.%s" $host) $ds.host -}}
+            {{- /* Heeft de Secret geen enkele annotatie, dan laat de clusters-generator .metadata.annotations weg (argo-cd v3.4.6, cluster.go); index op nil breekt dan de hele ApplicationSet. Daarom eerst een lege map, dan wordt een ontbrekende annotatie "". */ -}}
+            {{- $ann := default dict (default dict .metadata).annotations }}
+            {{- $cidrs := default "" (index $ann "nextcloud.platform/pod-cidrs") }}
+            {{- /* Dezelfde ingress-klasse als de Nextcloud-Ingress: een tenant die ingress.className zet, geeft hem hier door. De chart weigert alles behalve nginx (de deny werkt alleen daar), zodat een andere klasse zichtbaar faalt in plaats van het WOPI-pad open te laten. Een ingress die geen map is, wordt een lege map, anders breekt index de hele ApplicationSet; de validator weigert hem ook. */ -}}
+            {{- $ncIngress := .ingress }}{{- if not (kindIs "map" $ncIngress) }}{{- $ncIngress = dict }}{{- end }}
+            {{- $ingressClass := default "" (index $ncIngress "className") }}
+            tenant:
+              name: {{ $name | toJson }}
+            wopiAllowlist:
+              cidrs: {{ if $cidrs }}{{ splitList "," $cidrs | toJson }}{{ else }}[]{{ end }}
+            documentServer:
+              enabled: true
+              nextcloudHost: {{ $host | toJson }}
+              {{- with $ingressClass }}
+              ingress:
+                className: {{ . | toJson }}
+              {{- end }}
+              {{- if eq (toString $ds.mode) "shared" }}
+              # Gedeelde demo-server (argo/apps/demo-office.yaml): hier alleen
+              # de ConfigMap en de WOPI-Ingress voor Nextcloud.
+              server: false
+              {{- else }}
+              host: {{ $dsHost | toJson }}
+              wopiHosts:
+                - namespace: {{ $ns | toJson }}
+                  host: {{ $host | toJson }}
+              {{- with $ds.imageTag }}
+              image:
+                tag: {{ . | toJson }}
+              {{- end }}
+              {{- with $ds.resources }}
+              resources: {{ toJson . }}
+              {{- end }}
+              {{- end }}
+
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{ default .tenant.name .tenant.namespace }}"
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          # De namespace is van de tenant-Application nc-<tenant>.
+          - CreateNamespace=false
+          - PrunePropagationPolicy=foreground
+        # Sync waves ordenen geen Applications uit verschillende
+        # ApplicationSets: bij een nieuwe tenant kan deze Application syncen
+        # voor nc-<tenant> de namespace heeft gemaakt. Zonder retry blijft
+        # die eerste sync mislukt tot de volgende revisie. Zelfde waarden als
+        # nextcloud-tenants.
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m

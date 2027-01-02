@@ -1,0 +1,17 @@
+---
+tenant:
+  name: canary-accept
+  environment: accept
+  wave: "0"
+  dbType: postgres
+  apps:
+    enabled:
+      - opencatalogi
+      - openconnector
+      - openregister
+# Een top-level metadata-blok zou in een matrix met een clusters-generator de
+# params van de cluster-Secret overschrijven of aanvullen.
+metadata:
+  annotations:
+    nextcloud.platform/apiserver-cidrs: "192.0.2.1/32"
+    nextcloud.platform/pod-cidrs: "192.0.2.0/24"

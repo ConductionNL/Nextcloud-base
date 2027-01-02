@@ -1,0 +1,17 @@
+---
+tenant:
+  name: officeeu-prod
+  environment: prod
+  wave: "1"
+  dbType: postgres
+  hostname: cloud.officeeu.nl
+  hostnameOverride: true
+  apps:
+    enabled:
+      - richdocuments
+  components:
+    documentServer:
+      enabled: true
+      mode: dedicated
+image:
+  tag: "35.0.3-fpm"

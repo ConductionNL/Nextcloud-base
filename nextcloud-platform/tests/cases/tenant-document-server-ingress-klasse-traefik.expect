@@ -1,0 +1,1 @@
+ingress.className 'traefik' samen met tenant.components.documentServer
